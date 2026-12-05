@@ -45,3 +45,32 @@ python scripts/verify_extracts.py DATA
 只统计根目录非 `_test.mbt` / `_wbtest.mbt` 的生产 `.mbt` 物理行；排除示例、生成接口、文档和配置。共 2,027 行：coordinates 55、entities 554、framing 332、geometry 485、jsonl 122、moonosm 218、proto 120、query 141。含正常空行及代码注释，无填充文件。
 
 本次验收不证明全球所有提取工具和格式扩展兼容。当前内存模型不适合直接处理 planet 全量；不支持流式输出、编辑历史、PBF 编码、LZMA/bzip2/LZ4/Zstandard Blob、Relation 面构建、反经线裁剪和路由/瓦片生成。缺失节点不能被推测成完整 Way 几何。公开错误信息保留位置和预算上下文；资源限制与拒绝路径由测试覆盖。
+
+
+## 2026-12-05 零长度道路修复回归（本地，不代表官方验收）
+
+以上 2026-11-21 的实样本结果保持为历史记录；本次未重新取得 Andorra 文件，不能当成本轮实测。此次修复面向无范围 GeoJSON：以精确纳度坐标判断 Way 是否至少有两个不同位置，不按节点 ID、首尾是否相同或任意距离阈值过滤。闭合/折返 A-B-A、重复顶点但非零长度的线以及一纳度短线仍输出；空/单点/全重合/缺引用的 Way 不输出 LineString，源 Node 的 Point 不受影响。未改变公开接口。
+
+邮件未附失败输入，本次是同根因复现，不声称已复测邮件原文件。隔离检出修复前提交后，真实文件入口会输出 `[[0,0],[0,0]]`，Shapely/GEOS 返回 `Too few points in geometry component`；修复后不再输出该退化线。GeoJSON 语法合法与 GIS 几何有效是分别检查的条件。
+
+精确工具链为 `moonc v1.0.0-rc1+3c0520448`，`moon` / `moonrun 0.1.20261126`。Windows 实测 wasm、wasm-gc、js 各 38/38 测试；Linux/WSL 实测 native 38/38，检查、构建和 decode/geojson 示例通过。Windows 无 C 编译器不作为 native 通过证据。`moon check --target all --deny-warn --warn-list=-78`、格式检查、公开接口审阅及 6 项文件 CLI 回归通过；规则 78 单项豁免仅为保留公开 Result API。外部本地源码消费者在 wasm、wasm-gc、js 均完成检查及运行，不等于发布后冷安装。
+
+`python scripts/verify_geojson.py --require-geos` 使用公开 OSM PBF wire schema 生成输入，而非调用本库序列化器。固定种子 `20261205`，共 513 个 Way、3,012 个 Node；无范围输出 382 条有效线，全实体输出 3,394 个 feature。另测矩形、点、零宽和全域范围，验证缺引用、切触、闭合线、重复顶点、64 位 ID 与标签转义。独立 Shapely `1.8.5.post1` / GEOS 对每个输出要素检查非空及有效性，对裁剪线使用独立相交和 Hausdorff 距离校验。GEOS 仅用于测试；CI 配置固定 Shapely `2.1.2`，其远端执行状态须以新提交的实际 CI 为准，不能拿本地结果替代。
+
+复现命令（先将精确工具链加入当前子进程 PATH；独立 GIS 模式需隔离安装 Shapely）：
+
+```powershell
+moon info
+moon fmt
+moon fmt --check
+moon check --target all --deny-warn --warn-list=-78
+moon test --target wasm
+moon test --target wasm-gc
+moon test --target js
+# Linux / WSL（实际 C 编译器）
+moon test --target native
+python scripts/verify_cli.py
+python scripts/verify_geojson.py --require-geos
+```
+
+本节只记录本地技术回归；拟修复版本为 0.1.4，是否公开发布必须另核 GitHub 精确 SHA、实际 CI/Release 和 MoonCakes 精确版本。历史统计与原始申报不可据此改写，不承诺覆盖所有 PBF/所有 GIS 工具或零缺陷。

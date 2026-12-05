@@ -4,10 +4,10 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-项目 manifest 版本为 `0.1.3`。本版本使用并验证 MoonBit 1.0 RC 前工具链：`moonc v0.10.22+124d61d05`、`moon` / `moonrun 0.1.20261119`；CI 从官方指定版本归档安装，不跟随 `latest`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+项目 manifest 版本为 `0.1.4`。本版本使用精确 MoonBit 1.0 RC1 工具链：`moonc v1.0.0-rc1+3c0520448`、`moon` / `moonrun 0.1.20261126`；CI 从官方指定版本归档安装并核验三组件，不跟随 `latest`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.3
+moon add JiangBowen08/moonosm@0.1.4
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
@@ -97,7 +97,7 @@ moon run --target wasm examples/extract -- andorra.osm.pbf routes.jsonl jsonl re
 
 入口参数为 `INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]`；`- -` 表示不筛标签。先从完整实体集建立节点索引，再独立筛 Way 标签，未带标签的支撑节点不会丢失。带范围的 JSONL 只筛相交实体并保留原引用，不生成自包含子 PBF；GeoJSON 则裁剪坐标。Relation 的范围提取与 GeoJSON 返回明确错误。非法格式、类型和范围返回非零状态。
 
-示例报告 `decoded` 和 `selected`，后者是选中的实体数；零长度 Way 无法形成有效线时不会生成 GeoJSON feature。因此验收样本命中 220 条道路，实际输出 219 条线。三场景及独立解析器全字段对照的复现方法见 [验收说明](docs/validation.md)。
+示例报告 `decoded` 和 `selected`，后者是选中的实体数；无范围及有范围导出都不会将仅有一个不同坐标的 Way 生成为 GeoJSON feature（包括不同节点 ID 对应同一坐标的情况）。有效闭合线、含重复顶点但长度非零的线和纳度级短线仍保留；不会按节点 ID、首尾坐标或任意距离阈值删除有效道路。因此验收样本命中 220 条道路，实际输出 219 条线。三场景及独立解析器全字段对照的复现方法见 [验收说明](docs/validation.md)。
 
 ## 检查与构建
 
@@ -114,7 +114,7 @@ moon build --target js
 moon run examples/decode
 ```
 
-检查命令仅豁免 MoonBit 规则 78（建议将 `Result[T, E]` 改为异常风格返回）；解析 API 保持显式 `Result` 错误值，其他警告仍拒绝。CI 还覆盖 native；本地 Windows 环境没有 `cc`、`gcc` 或 `clang`，因此 native 目标须以远端 CI 结果验证。完整 PBF 文件读取和解压需要宿主可用内存；默认 `Limits` 及更严格的自定义上限用于限制输入消耗，不替代部署侧内存隔离。
+检查命令仅豁免 MoonBit 规则 78（建议将 `Result[T, E]` 改为异常风格返回）；解析 API 保持显式 `Result` 错误值，其他警告仍拒绝。CI 还覆盖 native；Windows 上执行 native 构建需要额外的 C 编译器，或使用有 C 编译器的 WSL/Linux 环境。完整 PBF 文件读取和解压需要宿主可用内存；默认 `Limits` 及更严格的自定义上限用于限制输入消耗，不替代部署侧内存隔离。
 
 ## 参考与许可
 
@@ -129,3 +129,14 @@ python scripts/verify_cli.py
 ```
 
 回归使用手工构造的最小 raw PBF，检查缺参、多参、损坏输入、输出保护及合法节点导出。
+
+
+## GeoJSON 几何有效性回归
+
+```powershell
+python scripts/verify_geojson.py
+# 若需 GEOS 独立校验，先在隔离测试环境安装 Shapely，再强制使用：
+python scripts/verify_geojson.py --require-geos
+```
+
+该回归从公开文件入口读取合成 PBF，覆盖 513 条 Way 与 3,012 个节点，以及无范围导出、全实体导出、矩形裁剪、点/零宽范围、重复坐标、闭合线、缺失引用、64 位 ID、标签转义与纳度精度。固定随机种子为 `20261205`；GEOS 模式逐要素检查几何有效性，并对线性裁剪结果使用独立相交计算。点切触不冒充线；源节点仍可作为 Point 导出。回归不依赖特定国家或某条道路 ID，不把 GeoJSON JSON 语法通过等同于 GIS 几何有效。

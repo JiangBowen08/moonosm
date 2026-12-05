@@ -181,6 +181,22 @@ fn coordinates_equal(left : Coordinate, right : Coordinate) -> Bool {
 }
 
 ///|
+// GIS-valid lines need two distinct positions, not merely two node references.
+// Compare exact nanodegrees: short valid lines and closed A-B-A ways survive.
+fn has_line_extent(coordinates : Array[Coordinate]) -> Bool {
+  if coordinates.length() < 2 {
+    return false
+  }
+  let first = coordinates[0]
+  for index in 1..<coordinates.length() {
+    if !coordinates_equal(first, coordinates[index]) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Select nodes and complete ways intersecting a bounds rectangle, plus
 /// relations selected by type/tags. Way intersection is based on its segments.
 pub fn select_entities_with_geometry(
@@ -311,8 +327,8 @@ fn interpolate_coordinate(
 }
 
 ///|
-/// Export all nodes and fully resolved ways as a GeoJSON FeatureCollection.
-/// Relations and ways with missing references are omitted, never guessed.
+/// Export nodes and fully resolved, non-zero-length ways as GeoJSON.
+/// Relations, incomplete ways and ways with only one distinct position are omitted.
 pub fn encode_geojson(entities : Array[Entity], index : NodeIndex) -> String {
   let builder = StringBuilder()
   builder.write_string("{\"type\":\"FeatureCollection\",\"features\":[")
@@ -338,7 +354,7 @@ pub fn encode_geojson(entities : Array[Entity], index : NodeIndex) -> String {
         match resolve_way_geometry(way, index) {
           Ok(geometry) =>
             if geometry.missing_node_ids.length() == 0 &&
-              geometry.coordinates.length() >= 2 {
+              has_line_extent(geometry.coordinates) {
               if emitted > 0 {
                 builder.write_char(',')
               }
