@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+}
+
+supported_targets = "-all+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async/fs" ],
+)

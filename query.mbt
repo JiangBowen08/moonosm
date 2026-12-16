@@ -75,7 +75,8 @@ fn coordinate_in_bounds(coordinate : Coordinate, bounds : Bounds) -> Bool {
 }
 
 ///|
-/// Summarize counts before and after selection for stable CLI/report output.
+/// Pass the complete output of select_entities or select_entities_with_geometry
+/// with the same input and query, before geometry export or pagination.
 pub fn summarize_selection(
   input : Array[Entity],
   output : Array[Entity],
@@ -88,12 +89,7 @@ pub fn summarize_selection(
   let mut emitted_ways = 0
   let mut emitted_relations = 0
   let mut rejected_by_type = 0
-  let mut rejected_by_bounds = 0
   let mut rejected_by_tags = 0
-  let invalid_bounds = match query.bounds {
-    Some(bounds) => !bounds.valid()
-    None => false
-  }
   for entity in input {
     match entity {
       Node(..) => seen_nodes += 1
@@ -104,21 +100,16 @@ pub fn summarize_selection(
       rejected_by_type += 1
     } else if !query_matches_tags(entity, query.required_tags) {
       rejected_by_tags += 1
-    } else if invalid_bounds {
-      rejected_by_bounds += 1
-    } else {
-      match entity {
-        Node(coordinate~, ..) =>
-          match query.bounds {
-            Some(bounds) =>
-              if !coordinate_in_bounds(coordinate, bounds) {
-                rejected_by_bounds += 1
-              }
-            None => ()
-          }
-        _ => ()
-      }
     }
+  }
+  // Both selectors apply type and tags first. Only the geometry-aware one
+  // filters ways by bounds, using an index that may include extra nodes.
+  let rejected_by_bounds = match query.bounds {
+    None => 0
+    Some(_) =>
+      (input.length() - rejected_by_type - rejected_by_tags - output.length()).max(
+        0,
+      )
   }
   for entity in output {
     match entity {

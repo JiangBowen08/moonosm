@@ -4,13 +4,19 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-项目 manifest 版本为 `0.1.4`。本版本使用精确 MoonBit 1.0 RC1 工具链：`moonc v1.0.0-rc1+3c0520448`、`moon` / `moonrun 0.1.20261126`；CI 从官方指定版本归档安装并核验三组件，不跟随 `latest`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.5` 的 CI 固定并校验 `moonc v1.0.0-rc2+ca74ebe6d`、`moon` / `moonrun 0.1.20261207`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.4
+moon add JiangBowen08/moonosm@0.1.5
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.5 修复说明
+
+- 文件命令拒绝将输入路径用作输出；`extract` 对非数字边界返回用法错误。
+- 修正几何筛选漏计的 Way 排除数，并确保量化后的线坐标仍在裁剪矩形内。
+- 公开 API 签名不变。使用文件命令的 `0.1.4` 用户请先升级，避免覆盖源数据。
 
 ## 能力与边界
 
@@ -56,6 +62,8 @@ match @moonosm.decode_file(pbf_bytes, limits) {
 ```
 
 调用者可用 `NodeIndex::from_entities` 和 `select_entities_with_geometry` 执行含 Way 线段的范围筛选；对选中的完整 Way 调用 `resolve_way_geometry`、`clip_way_geometry` 获得边界内的连续线段，再将其交给目标格式序列化。`bounds_of_entities` 汇总输入节点和 Way 的经纬度范围；关系成员不会被当作已解析几何，Way 引用缺失节点时返回错误。范围无效或 Way 引用节点缺失时，裁剪 API 返回错误；无效范围也会使筛选返回空结果。完整文件解码库支持 wasm、wasm-gc、js、native；文件 I/O 示例限定 wasm。端到端测试构造 OSMHeader 与 zlib OSMData 帧，验证文件解码、实体输出及损坏压缩流拒绝路径，并测试线段裁剪的边界结果。
+
+`summarize_selection` 的 `output` 须传同一输入和查询的完整筛选结果，不能传已分页或导出后剩余的要素。普通筛选只检查节点位置；几何筛选还会将不相交和缺少引用的 Way 计入范围排除数。裁剪先按原矩形计算交点，再将坐标量化到框内最近的整数纳度。若某轴无可表示位置或结果退化成点，则不输出线，真实相交仍可命中筛选。
 
 要直接生成限定范围的 GeoJSON，可传入原实体、同一实体集构建的节点索引和经纬度边界：
 
@@ -118,11 +126,13 @@ moon run examples/decode
 
 ## 参考与许可
 
+工作流改编署名、MIT 原文、外部组件及数据的分发边界见 [第三方说明](THIRD_PARTY.md)。
+
 字段映射依据 [OpenStreetMap PBF 格式说明](https://wiki.openstreetmap.org/wiki/PBF_Format) 及其 `fileformat.proto`、`osmformat.proto` schema。仓库实现自有的受限 protobuf wire reader、OSM 实体映射、查询和几何处理；未复制上游实现代码，也未捆绑 OSM 数据集夹具。项目使用 Apache-2.0 许可证，开发中使用了 AI 辅助；维护者负责最终代码审查、测试和来源合规。
 
 ## 命令行错误回归
 
-文件解码示例仅接受输入和输出两个路径；参数错误退出 `2`，解码错误退出 `1`，成功退出 `0`。解码失败不会创建或覆盖输出文件。使用 Python 3 运行独立 CLI 回归：
+文件解码示例仅接受输入和输出两个路径；参数错误退出 `2`，解码错误退出 `1`，成功退出 `0`。解码失败不会创建或覆盖输出文件。两个文件示例均需使用不同的输入、输出路径（`0.1.4` 使用相同路径会覆盖输入）。`0.1.5` 拒绝指向同一规范路径的参数；`extract` 的非数值边界同样退出 `2`。成功时通过独占创建同目录的 `OUTPUT.moonosm.tmp`、关闭后重命名来替换目标目录项，不原地截断硬链接。需要目录写权限；暂存名已存在时停止，不覆盖该文件。使用 Python 3 运行独立 CLI 回归：
 
 ```powershell
 python scripts/verify_cli.py

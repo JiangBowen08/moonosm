@@ -123,6 +123,21 @@ pub fn resolve_way_geometry(
 }
 
 ///|
+// Compare in degrees as Coordinate does: multiplying a decimal grid edge
+// by 1e9 and blindly applying ceil/floor can lose an exact boundary point.
+fn grid_edge(degrees : Double, lower~ : Bool) -> Int64 {
+  let nearest = (degrees * 1000000000.0).round().to_int64()
+  let position = nearest.to_double() / 1000000000.0
+  if lower && position < degrees {
+    nearest + 1L
+  } else if !lower && position > degrees {
+    nearest - 1L
+  } else {
+    nearest
+  }
+}
+
+///|
 /// Clip a resolved way to a rectangle, preserving separate in-bounds runs.
 pub fn clip_way_geometry(
   geometry : WayGeometry,
@@ -139,11 +154,28 @@ pub fn clip_way_geometry(
   if geometry.coordinates.length() < 2 {
     return Ok(clipped)
   }
+  // Clip in continuous space first. Constrain only the rounded output, so
+  // even a nearly horizontal segment keeps its original intersection span.
+  let south = grid_edge(bounds.south, lower=true)
+  let west = grid_edge(bounds.west, lower=true)
+  let north = grid_edge(bounds.north, lower=false)
+  let east = grid_edge(bounds.east, lower=false)
+  if south > north || west > east {
+    return Ok(clipped)
+  }
+  fn inside(point : Coordinate) -> Coordinate {
+    {
+      lat_nanodegrees: point.lat_nanodegrees.max(south).min(north),
+      lon_nanodegrees: point.lon_nanodegrees.max(west).min(east),
+    }
+  }
   for segment in 1..<geometry.coordinates.length() {
     let start = geometry.coordinates[segment - 1]
     let finish = geometry.coordinates[segment]
     match clip_segment(start, finish, bounds) {
-      Some((clipped_start, clipped_finish)) => {
+      Some((first, last)) => {
+        let clipped_start = inside(first)
+        let clipped_finish = inside(last)
         if current.length() == 0 {
           current.push(clipped_start)
         } else if !coordinates_equal(

@@ -1,5 +1,6 @@
 import {
   "JiangBowen08/moonosm",
+  "JiangBowen08/moonosm/examples/internal/output",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
   "moonbitlang/core/string",

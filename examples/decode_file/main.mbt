@@ -21,7 +21,11 @@ async fn main {
           @moonosm.Relation(..) => relations += 1
         }
       }
-      @fs.write_text(output_path, @moonosm.encode_jsonl(document.entities))
+      @output.save(
+        input_path,
+        output_path,
+        @moonosm.encode_jsonl(document.entities),
+      )
       println("nodes=\{nodes} ways=\{ways} relations=\{relations}")
       println("wrote \{output_path}")
     }

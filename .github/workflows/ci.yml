@@ -17,14 +17,14 @@ jobs:
       - name: Install official MoonBit toolchain
         run: |
           curl --fail --silent --show-error --location https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moonbit.sh
-          bash /tmp/install-moonbit.sh '1.0.0-rc1+3c0520448'
+          bash /tmp/install-moonbit.sh '1.0.0-rc2+ca74ebe6d'
           echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-      - name: Verify exact RC1 toolchain version
+      - name: Verify exact RC2 toolchain version
         run: |
           moon version --all | tee /tmp/moon-version.txt
-          grep -Fq "moon 0.1.20261126" /tmp/moon-version.txt
-          grep -Fq "moonc v1.0.0-rc1+3c0520448" /tmp/moon-version.txt
-          grep -Fq "moonrun 0.1.20261126" /tmp/moon-version.txt
+          grep -Fq "moon 0.1.20261207" /tmp/moon-version.txt
+          grep -Fq "moonc v1.0.0-rc2+ca74ebe6d" /tmp/moon-version.txt
+          grep -Fq "moonrun 0.1.20261207" /tmp/moon-version.txt
       - name: Check formatting and published README parity
         run: |
           moon fmt --check

@@ -27,6 +27,11 @@ async fn main {
       west: @string.parse_double(args[7][:]),
       north: @string.parse_double(args[8][:]),
       east: @string.parse_double(args[9][:]),
+    } catch {
+      _ => {
+        println("invalid bounds; expected four numeric coordinates")
+        @env.exit(2)
+      }
     }
     if !rectangle.valid() {
       println(
@@ -93,7 +98,7 @@ async fn main {
       None => @moonosm.encode_geojson(selected, index)
     }
   }
-  @fs.write_text(args[1], output)
+  @output.save(args[0], args[1], output)
   println(
     "decoded=\{document.entities.length()} selected=\{selected.length()} format=\{format}",
   )

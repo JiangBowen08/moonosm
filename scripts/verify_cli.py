@@ -6,6 +6,7 @@ MoonBit's project dependencies have been installed.
 """
 import argparse
 import json
+import os
 import struct
 import subprocess
 import tempfile
@@ -44,9 +45,9 @@ def main():
                           + frame("OSMData", primitive))
         sentinel = b"existing output must survive rejected input\n"
 
-        def run(name, arguments, expected_exit, diagnostic=None):
+        def run(name, arguments, expected_exit, diagnostic=None, example="decode_file"):
             command = [args.moon, "run", "--target", "wasm",
-                       "examples/decode_file", "--"] + [str(a) for a in arguments]
+                       f"examples/{example}", "--"] + [str(a) for a in arguments]
             result = subprocess.run(command, cwd=str(root), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     encoding="utf8", errors="replace", timeout=180)
@@ -68,6 +69,37 @@ def main():
         run("valid ordinary node", [valid, output], 0, "nodes=1 ways=0 relations=0")
         records = [json.loads(line) for line in output.read_text(encoding="utf8").splitlines()]
         assert records == [{"type": "node", "id": 1, "lat": 0, "lon": 0, "tags": {}}]
+        original = valid.read_bytes()
+        for example in ("decode_file", "extract"):
+            tail = ["jsonl", "all", "-", "-"] if example == "extract" else []
+            for label, dest in [("same", valid), ("alias", str(work) + "/./" + valid.name)]:
+                run(f"{example}: {label} input", [valid, dest] + tail, 2,
+                    "different files", example)
+                assert valid.read_bytes() == original
+            # A hard link has a different canonical name. Replacing the entry
+            # must leave the PBF reachable at its original name unchanged.
+            link = work / (example + ".jsonl")
+            os.link(valid, link)
+            run(f"{example}: replace hard link", [valid, link] + tail, 0, example=example)
+            assert valid.read_bytes() == original and json.loads(link.read_bytes())["id"] == 1
+            output.write_bytes(sentinel)
+            run(f"{example}: replace normal output", [valid, output] + tail, 0, example=example)
+            assert json.loads(output.read_bytes())["id"] == 1
+        output.write_bytes(sentinel)
+        staging = work / (output.name + ".moonosm.tmp")
+        staging.write_bytes(sentinel)
+        run("preserve pre-existing staging file", [valid, output], 1)
+        assert staging.read_bytes() == sentinel and output.read_bytes() == sentinel
+        staging.unlink()
+        directory = work / "not-a-file"
+        directory.mkdir()
+        run("failed replacement cleans staging file", [valid, directory], 1)
+        assert directory.is_dir() and not (work / "not-a-file.moonosm.tmp").exists()
+        for value in ("no", "91"):
+            run(f"extract: invalid bound {value}", [valid, output, "jsonl", "all", "-", "-",
+                value, "0", "1", "1"], 2, "invalid bounds", "extract")
+            assert output.read_bytes() == sentinel
+        assert valid.read_bytes() == original
     print(json.dumps({"status": "passed", "cases": cases}, ensure_ascii=False))
 
 

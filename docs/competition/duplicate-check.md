@@ -72,3 +72,12 @@
 本次完成标准是 raw/zlib 文件解码、受限且可诊断的实体模型、节点索引与线段裁剪、独立标签/类型过滤、JSONL/GeoJSON 输出以及三个实际文件流程。已通过 529,381 条实体的独立解析器逐字段差分（0 条记录差异），三流程得到 37 个点、219 条有效线、81 个关系；输入摘要、许可、复现步骤和特殊退化 Way 见 [验收说明](../validation.md)。独立解析器和流程证据满足本次实现验收；不将其外推为市场验证、完整格式兼容或真实用户部署。
 
 2026-11-21 再次执行 `moon search osm/openstreetmap/pbf --limit 100`：结果分别为 2/0/2，仍为膜分离、edge-list 路由、通用 wire 与 MVT 项目，未出现记录范围内的直接 OSM PBF 实体读取替代。GitHub 与 MoonCakes 索引均有边界；源码对照只覆盖表列文件与行为，没有穷尽全部历史。当前范围未发现成熟直接替代；发现维护中的同任务实现时，应重新评估扩展协作。
+
+## 2026-12-15 增量核查
+
+在包索引检索 `osm`、`openstreetmap`、`pbf`、`clip_way_geometry`、`OSM PBF`、`geospatial`，并在 GitHub 按 MoonBit + OSM 解码、PBF 和 README 引用交叉检索。以下补充不改变上文历史查询记录。
+
+- [smallbearrr/moonroute 0.1.1](https://mooncakes.io/docs/smallbearrr/moonroute@0.1.1/) 的 `lib/osmium` 已提供 `Reader::new(&ByteSource, …)`、`Reader::read`、XML/PBF 读取、实体类型与节点索引。源码和测试表明解码层有实质重叠，流式读取需求应优先比较其接口。MoonOSM 接受完整 `Bytes`，将可配置解码限制、标签/范围查询、矩形裁剪及 JSONL/GeoJSON 导出串成独立库和文件命令，目标不是路线引擎。
+- [MoonMapMatch 0.2.0](https://mooncakes.io/docs/gywcs101/MoonMapMatch@0.2.0/) 的 `moon.mod` 直接依赖 `JiangBowen08/moonosm@0.1.3`，目标是构网和轨迹匹配，属于下游应用而非独立解析器。通用 protobuf wire、向量瓦片、轨迹匹配和区域 OSM 实体提取的最终输出并不相同。
+
+以上只描述检索范围内的重叠和取舍，不能据此断言唯一或认定赛事查重结果。
