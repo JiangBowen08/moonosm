@@ -161,6 +161,9 @@ pub fn decode_raw_blob(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  if data.length() > limits.max_blob_bytes {
+    return Err(BlobTooLarge(size=data.length()))
+  }
   let mut raw : Bytes? = None
   let mut zlib_data : Bytes? = None
   let mut expected_size = -1L

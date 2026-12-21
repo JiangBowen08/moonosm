@@ -29,6 +29,9 @@ jobs:
         run: |
           moon fmt --check
           diff -u README.md <(sed 's/^```moonbit nocheck$/```moonbit/' README.mbt.md)
+      - name: Verify GitHub Docs notice
+        if: matrix.target == 'wasm'
+        run: python3 .github/scripts/verify_notice.py
       - name: Strict check
         # Keep the public Result-based parsing API; deny every other warning.
         run: moon check --deny-warn --warn-list=-78 --target ${{ matrix.target }}

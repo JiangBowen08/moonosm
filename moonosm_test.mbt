@@ -587,3 +587,66 @@ test "file decoder rejects a repeated header block" {
     is Err(_),
   )
 }
+
+///|
+test "direct Blob decoding honors the encoded byte ceiling" {
+  let blob = b"\x0a\x01x"
+  let limits = @moonosm.Limits::{
+    ..@moonosm.Limits::default(),
+    max_blob_bytes: 2,
+  }
+  assert_true(
+    @moonosm.decode_raw_blob(blob, limits) is Err(@moonosm.BlobTooLarge(size=3)),
+  )
+  assert_eq(
+    @moonosm.decode_raw_blob(blob, { ..limits, max_blob_bytes: 3, }).unwrap(),
+    b"x",
+  )
+}
+
+///|
+test "direct PrimitiveBlock decoding honors the raw byte ceiling" {
+  let block = b"\x0a\x02\x0a\x00"
+  let limits = @moonosm.Limits::{
+    ..@moonosm.Limits::default(),
+    max_raw_bytes: 3,
+  }
+  assert_true(
+    @moonosm.decode_primitive_block(block, limits)
+    is Err(@moonosm.LimitExceeded(limit="raw bytes", value=4)),
+  )
+  assert_eq(
+    @moonosm.decode_primitive_block(block, { ..limits, max_raw_bytes: 4, })
+    .unwrap()
+    .length(),
+    0,
+  )
+}
+
+///|
+test "encoded ceiling also applies to compressed blobs and framed input" {
+  let blob = make_zlib_blob(b"x", 1)
+  let limits = @moonosm.Limits::{
+    ..@moonosm.Limits::default(),
+    max_blob_bytes: blob.length() - 1,
+  }
+  assert_true(
+    @moonosm.decode_raw_blob(blob, limits) is Err(@moonosm.BlobTooLarge(..)),
+  )
+  let frame : Array[Byte] = []
+  push_frame(frame, "OSMData", blob)
+  assert_true(
+    @moonosm.read_blocks(Bytes::from_array(frame), limits)
+    is Err(@moonosm.BlobTooLarge(..)),
+  )
+  let exact = @moonosm.Limits::{
+    ..limits,
+    max_blob_bytes: blob.length(),
+    max_raw_bytes: 1,
+  }
+  assert_eq(@moonosm.decode_raw_blob(blob, exact).unwrap(), b"x")
+  assert_eq(
+    @moonosm.read_blocks(Bytes::from_array(frame), exact).unwrap().length(),
+    1,
+  )
+}

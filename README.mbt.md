@@ -4,13 +4,18 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-`0.1.5` 的 CI 固定并校验 `moonc v1.0.0-rc2+ca74ebe6d`、`moon` / `moonrun 0.1.20261207`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.6` 的 CI 固定并校验 `moonc v1.0.0-rc2+ca74ebe6d`、`moon` / `moonrun 0.1.20261207`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.5
+moon add JiangBowen08/moonosm@0.1.6
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.6 修复说明
+
+- 直接调用 `decode_raw_blob` 时，`max_blob_bytes` 限制整个编码后的 Blob（包括字段头）；`decode_primitive_block` 的 `max_raw_bytes` 限制整个未压缩块。两者均允许恰好等于上限的输入，超限在读取字段前返回错误。公开 API 签名不变。
+- GitHub Docs 示例的版权和完整 MIT 许可已随 Copilot 工作流保留，CI 自动核对文件头与[第三方说明](THIRD_PARTY.md)。项目自有源码仍使用 Apache-2.0。
 
 ## 0.1.5 修复说明
 
@@ -39,16 +44,16 @@ moon add JiangBowen08/moonosm@0.1.5
 moon run examples/decode
 ```
 
-文件示例将完整 `.osm.pbf` 解码后导出为 UTF-8 JSONL，并在标准输出报告各类实体数量：
-
-```powershell
-moon run --target wasm examples/decode_file -- path/to/region.osm.pbf region.jsonl
-```
-
 预期输出：
 
 ```json
 {"type":"node","id":1,"lat":0,"lon":0,"tags":{}}
+```
+
+文件示例将完整 `.osm.pbf` 解码后导出为 UTF-8 JSONL，并在标准输出报告各类实体数量：
+
+```powershell
+moon run --target wasm examples/decode_file -- path/to/region.osm.pbf region.jsonl
 ```
 
 MoonBit 宿主程序也可以先将文件内容读入 `Bytes`，然后调用完整文件解码器：

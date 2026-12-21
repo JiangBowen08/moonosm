@@ -9,6 +9,9 @@ pub fn decode_primitive_block(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
+  if data.length() > limits.max_raw_bytes {
+    return Err(LimitExceeded(limit="raw bytes", value=data.length()))
+  }
   let strings : Array[String] = []
   let groups : Array[Bytes] = []
   let mut string_bytes_used = 0

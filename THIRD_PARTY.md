@@ -4,7 +4,7 @@ MoonOSM 自有源码适用 [Apache-2.0](LICENSE)。开发中使用了 AI 辅助�
 
 ## 仓库中改编的工作流
 
-`.github/workflows/copilot-setup-steps.yml` 改编自 GitHub 的 [Customize the agent environment](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment)。原文说明采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，示例代码采用 [MIT](https://github.com/github/docs/blob/main/LICENSE-CODE)。本项目移除了示例中的说明性段落，调整了检出步骤，增设 MoonBit 指定版本安装、校验和依赖更新。分发含示例实质部分的副本时保留下列声明：
+`.github/workflows/copilot-setup-steps.yml` 改编自 GitHub 的 [Customize the agent environment](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/coding-agent/customize-the-agent-environment)。原文说明采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，示例代码采用 [MIT](https://github.com/github/docs/blob/92b5c4d58ad626ce9babb7aef4e37f687f76f1ca/LICENSE-CODE)。本项目移除了示例中的说明性段落，调整了检出步骤，增设 MoonBit 指定版本安装、校验和依赖更新。GitHub 源码中的工作流文件头直接保留以下 GitHub 版权及 MIT 全文；单独复制或分发该工作流及其实质部分时也须保留，不以本文链接代替。MoonCakes 源码包不包含 `.github/`，仍随附本说明和项目的 `LICENSE`。
 
 ```text
 MIT License
