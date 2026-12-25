@@ -6,6 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if __package__:
+    from .verify_cli import check_rows
+    from .verify_extracts import decoder, position
+else:
+    from verify_cli import check_rows
+    from verify_extracts import decoder, position
+
 
 CHECKER = Path(__file__).with_name("verify_extracts.py")
 CAFE, ROAD = {"amenity": "cafe"}, {"highway": "residential"}
@@ -52,6 +59,36 @@ class ExtractChecks(unittest.TestCase):
         else:
             self.assertNotEqual(p.returncode, 0, p.stdout)
             self.assertNotIn(b'"passed"', p.stdout)
+
+    def test_repeated_node_id(self):
+        other = [1.52, 42.51]
+        self.rows.append(dict(self.rows[0], lon=other[0]))
+        self.points["features"].append(feature("node", 1, CAFE, "Point", other))
+        self.check(True)
+        self.roads["features"][0]["geometry"]["coordinates"][0] = other
+        self.check(False)
+
+    def test_cli_records(self):
+        path = self.root / "records.jsonl"
+        rows = [dict(self.rows[0], lon=0, lat=0, tags={"name": "a\u2028b"}),
+                {"type": "way", "id": 1, "refs": [1, 2]}, self.routes[0]]
+        text = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        path.write_text(text, encoding="utf8")
+        check_rows(path, rows)
+        for src, bad in [('"id": 1', '"id": true'), ('"id": 1', '"id": 1.0'),
+                         ('"lon": 0', '"lon": false'), ('[1, 2]', '[true, 2]'),
+                         ('"ref": 1', '"ref": true'), ('"name":', '"name":"x","name":')]:
+            with self.subTest(bad=bad):
+                path.write_text(text.replace(src, bad, 1), encoding="utf8")
+                with self.assertRaises(ValueError):
+                    check_rows(path, rows)
+
+    def test_geojson_numbers_and_keys(self):
+        with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+            decoder.decode(r'{"features":[{"type":null,"t\u0079pe":"Feature"}]}')
+        for text in ('[true,0]', '[NaN,0]', '[1.00000000000000001,0]'):
+            with self.assertRaises(ValueError):
+                position(decoder.decode(text), "point")
 
     def test_points(self):
         for coords in ([], [A[0]], A + [0], [True, A[1]], [float("nan"), A[1]], [1.510000001, A[1]]):

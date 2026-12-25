@@ -7,14 +7,16 @@ No external dataset or network is used. GEOS (via Shapely) is test-only.
 """
 import argparse
 import json
-import math
 import random
 import struct
 import subprocess
 import tempfile
 from pathlib import Path
 
-from verify_extracts import SCALE, clipped_lines
+if __package__:
+    from .verify_extracts import SCALE, clipped_lines, decoder, position
+else:
+    from verify_extracts import SCALE, clipped_lines, decoder, position
 
 
 def varint(value):
@@ -135,8 +137,7 @@ def main():
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     encoding='utf8', errors='replace', timeout=180)
             assert result.returncode == 0, (name, result.returncode, result.stdout)
-            obj = json.loads(out.read_text(encoding='utf8'),
-                             parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
+            obj = decoder.decode(out.read_text(encoding='utf8'))
             assert obj['type'] == 'FeatureCollection'
             assert isinstance(obj['features'], list)
             for feature in obj['features']:
@@ -149,15 +150,16 @@ def main():
                     assert feature['geometry']['type'] in ('LineString', 'MultiLineString')
                     assert props['osm_type'] == 'way' and props['tags'] == road_tags
                 geometry = feature['geometry']
-                if geos:
-                    geom = shape(geometry)
-                    assert geom.is_valid and not geom.is_empty, (name, feature, explain_validity(geom))
                 parts = geometry['coordinates'] if geometry['type'] == 'MultiLineString' else [geometry['coordinates']]
                 assert parts
                 for part in parts:
                     positions = [part] if geometry['type'] == 'Point' else part
                     for p in positions:
-                        assert len(p) == 2 and all(type(v) in (int, float) and math.isfinite(v) for v in p)
+                        # Validate exact decimals before converting to GEOS doubles.
+                        p[:] = [v / SCALE for v in position(p, name)]
+                if geos:
+                    geom = shape(geometry)
+                    assert geom.is_valid and not geom.is_empty, (name, feature, explain_validity(geom))
                 if geometry['type'] != 'Point':
                     for line in parts:
                         assert len(line) >= 2 and len(set(map(tuple, line))) >= 2, (name, feature)

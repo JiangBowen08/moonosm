@@ -13,7 +13,7 @@ jobs:
       matrix:
         target: [wasm, wasm-gc, js, native]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install official MoonBit toolchain
         run: |
           curl --fail --silent --show-error --location https://cli.moonbitlang.com/install/unix.sh -o /tmp/install-moonbit.sh
@@ -48,7 +48,7 @@ jobs:
         run: python3 scripts/verify_cli.py
       - name: Extract validator regression
         if: matrix.target == 'wasm'
-        run: python3 scripts/test_verify_extracts.py
+        run: python3 -m unittest scripts.test_verify_extracts
       - name: Reference comparator regression
         if: matrix.target == 'wasm'
         run: node scripts/test_compare_reference.cjs

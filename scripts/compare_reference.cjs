@@ -5,9 +5,46 @@ const path = require("node:path");
 const readline = require("node:readline");
 const assert = require("node:assert/strict");
 
+// JSON.parse validates syntax, but silently keeps the last duplicate key.
+// Scan complete string tokens so braces/quotes inside tag values are inert.
+function parseRecord(line) {
+  const row = JSON.parse(line);
+  const objects = [];
+  const tokens = /"(?:\\.|[^"\\])*"(\s*:)?|[{}]|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  let token, key;
+  while ((token = tokens.exec(line)) !== null) {
+    const text = token[0];
+    if (text === "{") objects.push(new Set());
+    else if (text === "}") objects.pop();
+    else if (token[1]) {
+      key = JSON.parse(text.slice(0, -token[1].length));
+      const keys = objects[objects.length - 1];
+      assert(!keys.has(key), `duplicate JSON key: ${key}`);
+      keys.add(key);
+    } else if (text[0] !== '"') {
+      // Do not let rounding to a JS Number hide fractional IDs or sub-grid
+      // coordinate changes. Only lat/lon can be non-integer JSON numbers.
+      if (key === "lat" || key === "lon") {
+        const [mantissa, exponent = "0"] = text.toLowerCase().split("e");
+        const fractional = (mantissa.split(".")[1] || "").length;
+        const digits = mantissa.replace(".", "");
+        let zeros = 0;
+        while (digits[digits.length - zeros - 1] === "0") zeros++;
+        assert(!/[1-9]/.test(digits) || fractional - Number(exponent) - zeros <= 9,
+          "coordinate off the nanodegree grid");
+      } else {
+        assert(/^-?\d+$/.test(text) && Number.isSafeInteger(Number(text)), "expected safe integer");
+      }
+    }
+  }
+  return row;
+}
+
 function compareEntity(actual, reference) {
   const where = `${reference.type}/${reference.id}`;
   assert.equal(actual.type, reference.type, where);
+  const fields = reference.type === "node" ? ["lat", "lon"] : [reference.type === "way" ? "refs" : "members"];
+  assert.deepEqual(Object.keys(actual).sort(), ["type", "id", "tags", ...fields].sort(), where);
   assert(Number.isSafeInteger(reference.id), `${where} unsafe reference ID`);
   assert.equal(actual.id, reference.id, where);
   // Object.entries(false), Object.entries(0) and Object.entries([]) are
@@ -53,7 +90,7 @@ async function main() {
     for (const reference of batch) {
       const next = await records.next();
       assert(!next.done, "MoonOSM output ended early");
-      const actual = JSON.parse(next.value);
+      const actual = parseRecord(next.value);
       compareEntity(actual, reference);
       counts[reference.type]++;
     }
@@ -62,7 +99,7 @@ async function main() {
   console.log(JSON.stringify({reference:manifest.version, counts, differences:0}));
 }
 
-module.exports = {compareEntity};
+module.exports = {compareEntity, parseRecord};
 if (require.main === module) {
   main().catch(error => { console.error(error); process.exitCode = 1; });
 }

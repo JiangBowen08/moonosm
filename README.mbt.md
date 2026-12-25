@@ -4,13 +4,17 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-`0.1.8` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.9` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.8
+moon add JiangBowen08/moonosm@0.1.9
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.9 修复说明
+
+- 提取校验按首次出现的节点坐标解析道路，仍逐条校验同 ID 的咖啡馆。CLI、GIS 与外部对照脚本加强了重复 JSON 键、数值类型和坐标精度检查。公开库接口和输出格式不变。
 
 ## 0.1.8 修复说明
 

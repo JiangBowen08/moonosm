@@ -130,7 +130,9 @@ def main(directory):
         require(isinstance(tags, dict) and all(isinstance(v, str) for v in tags.values()), "invalid tags")
         if row["type"] == "node":
             point = position([row["lon"], row["lat"]], row["id"])
-            nodes[row["id"]] = point
+            # NodeIndex resolves ways to the first occurrence. Point extracts
+            # still include every matching source entity, even with a repeated ID.
+            nodes.setdefault(row["id"], point)
             if tags.get("amenity") == "cafe":
                 cafes.append((row, "Point", point))
         elif row["type"] == "way":

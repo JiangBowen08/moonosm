@@ -10,7 +10,27 @@ import os
 import struct
 import subprocess
 import tempfile
+from decimal import Decimal
 from pathlib import Path
+
+if __package__:
+    from .verify_extracts import features, position, records, require
+else:
+    from verify_extracts import features, position, records, require
+
+
+def check_rows(path, expected):
+    # Python equality alone accepts true as 1 and false as 0, including
+    # coordinates, way references and relation members nested in containers.
+    actual = list(records(path))
+    for row in actual:
+        if row["type"] == "node":
+            position([row["lon"], row["lat"]], row["id"])
+        elif row["type"] == "way":
+            require(all(type(n) is int for n in row["refs"]), "invalid reference")
+        elif row["type"] == "relation":
+            require(all(type(m["ref"]) is int for m in row["members"]), "invalid member")
+    require(actual == expected, f"unexpected records in {path.name}: {actual}")
 
 
 def field(number, value):
@@ -69,8 +89,8 @@ def main():
         run("invalid PBF creates no output", [invalid, output], 1, "failed to decode")
         assert not output.exists()
         run("valid ordinary node", [valid, output], 0, "nodes=1 ways=0 relations=0")
-        records = [json.loads(line) for line in output.read_text(encoding="utf8").splitlines()]
-        assert records == [{"type": "node", "id": 1, "lat": 0, "lon": 0, "tags": {}}]
+        first = {"type": "node", "id": 1, "lat": 0, "lon": 0, "tags": {}}
+        check_rows(output, [first])
         original = valid.read_bytes()
         for example in ("decode_file", "extract"):
             tail = ["jsonl", "all", "-", "-"] if example == "extract" else []
@@ -83,10 +103,11 @@ def main():
             link = work / (example + ".jsonl")
             os.link(valid, link)
             run(f"{example}: replace hard link", [valid, link] + tail, 0, example=example)
-            assert valid.read_bytes() == original and json.loads(link.read_bytes())["id"] == 1
+            assert valid.read_bytes() == original
+            check_rows(link, [first])
             output.write_bytes(sentinel)
             run(f"{example}: replace normal output", [valid, output] + tail, 0, example=example)
-            assert json.loads(output.read_bytes())["id"] == 1
+            check_rows(output, [first])
         output.write_bytes(sentinel)
         staging = work / (output.name + ".moonosm.tmp")
         staging.write_bytes(sentinel)
@@ -108,10 +129,11 @@ def main():
                          for node_id, key, value in ((1, 1, 2), (2, 2, 3)))
         tagged.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6"))
                            + frame("OSMData", field(1, strings) + field(2, group)))
+        tagged_rows = {1: dict(first, tags={"name": "-"}), 2: dict(first, id=2, tags={"-": "key"})}
         for key, value, ids in [("name", "-", [1]), ("-", "key", [2]), ("-", "-", [1, 2])]:
             run(f"extract: tag {key} {value}", [tagged, output, "jsonl", "nodes", key, value],
                 0, example="extract")
-            assert [json.loads(line)["id"] for line in output.read_bytes().splitlines()] == ids
+            check_rows(output, [tagged_rows[i] for i in ids])
         # Mixed node/way/relation fixture. Only the relation has type=route.
         mixed = work / "mixed.pbf"
         strings = b"".join(field(1, v) for v in (b"", b"type", b"route", b"stop"))
@@ -120,6 +142,14 @@ def main():
         relation = field(4, bytes.fromhex("08 04 10 01 18 02 40 03 48 02 50 00"))
         primitive = field(1, strings) + b"".join(field(2, g) for g in (nodes, way, relation))
         mixed.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6")) + frame("OSMData", primitive))
+        mixed_rows = {
+            1: first, 2: dict(first, id=2, lon=Decimal("0.0000001")),
+            3: {"type": "way", "id": 3, "tags": {}, "refs": [1, 2]},
+            4: {"type": "relation", "id": 4, "tags": {"type": "route"},
+                "members": [{"type": "node", "ref": 1, "role": "stop"}]},
+        }
+        shapes = {1: ("Point", (0, 0)), 2: ("Point", (100, 0)),
+                  3: ("LineString", [[(0, 0), (100, 0)]])}
         run("extract: usage", [], 2, "all includes relations only for JSONL without bounds", "extract")
         for fmt in ("jsonl", "geojson"):
             for bounds in ([], ["-1", "-1", "1", "1"]):
@@ -138,10 +168,9 @@ def main():
                         ids.append(4)
                     run(label, args_tail, 0, f"selected={len(ids)} ", "extract")
                     if fmt == "jsonl":
-                        actual = [json.loads(line)["id"] for line in output.read_bytes().splitlines()]
+                        check_rows(output, [mixed_rows[i] for i in ids])
                     else:
-                        actual = [f["properties"]["osm_id"] for f in json.loads(output.read_bytes())["features"]]
-                    assert actual == ids, (label, actual)
+                        features(output, [(mixed_rows[i], *shapes[i]) for i in ids])
         # Duplicate keys could pass the A filter but parse as B downstream.
         duplicate = work / "duplicate.pbf"
         strings = b"".join(field(1, v) for v in (b"", b"name", b"A", b"B", b"name"))
