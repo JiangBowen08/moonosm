@@ -4,13 +4,22 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-`0.1.6` 的 CI 固定并校验 `moonc v1.0.0-rc2+ca74ebe6d`、`moon` / `moonrun 0.1.20261207`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.7` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.6
+moon add JiangBowen08/moonosm@0.1.7
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.7 修复说明
+
+- 普通节点和 DenseNodes 解码时，如果坐标与粒度的乘积超出 Int64，会先用精确整数加上偏移量，再判断最终坐标是否在地理范围内。
+- 同一 PrimitiveGroup 中重复出现的 `dense` 子消息按列合并，换组后重置差分。一个组只接受一种已知实体类型。字符串表索引 0 保留作分隔符；空标签值或空角色须使用另一个空字符串条目。
+- PBF 解码按实体检查标签键，拒绝重复键（包括不同字符串表索引指向相同键名），避免筛选命中值与 JSON 读回值不同。手工构造 `Entity` 时也应保证每个实体内的键名唯一。
+- 文件内实体上限错误报告第一个超限实体的累计序号（超出 Int32 表示范围时饱和）。`raw_size` 必须是非负 Int32。用户配置的上限包含等号，但不得放宽 PBF 格式边界：BlobHeader 必须小于 64 KiB，未压缩块必须小于 32 MiB。
+- 矩形相交包含单点切触；仅点切触不导出线。进出框的交点在最后一步才量化，离框再进入的两段即使舍入到相同位置也保持分离。
+- `extract` 仅将 `- -` 视作不筛标签；单个短横线可按字面匹配。以上修复不改变公开 API 签名。
 
 ## 0.1.6 修复说明
 
@@ -108,7 +117,7 @@ moon run --target wasm examples/extract -- andorra.osm.pbf residential.geojson g
 moon run --target wasm examples/extract -- andorra.osm.pbf routes.jsonl jsonl relations type route
 ```
 
-入口参数为 `INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]`；`- -` 表示不筛标签。先从完整实体集建立节点索引，再独立筛 Way 标签，未带标签的支撑节点不会丢失。带范围的 JSONL 只筛相交实体并保留原引用，不生成自包含子 PBF；GeoJSON 则裁剪坐标。Relation 的范围提取与 GeoJSON 返回明确错误。非法格式、类型和范围返回非零状态。
+入口参数为 `INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]`；仅 `- -` 组合表示不筛标签，单独一个 `-` 按字面匹配（如 `name -`）。先从完整实体集建立节点索引，再独立筛 Way 标签，未带标签的支撑节点不会丢失。带范围的 JSONL 只筛相交实体并保留原引用，不生成自包含子 PBF；GeoJSON 则裁剪坐标。Relation 的范围提取与 GeoJSON 返回明确错误。非法格式、类型和范围返回非零状态。
 
 示例报告 `decoded` 和 `selected`，后者是选中的实体数；无范围及有范围导出都不会将仅有一个不同坐标的 Way 生成为 GeoJSON feature（包括不同节点 ID 对应同一坐标的情况）。有效闭合线、含重复顶点但长度非零的线和纳度级短线仍保留；不会按节点 ID、首尾坐标或任意距离阈值删除有效道路。因此验收样本命中 220 条道路，实际输出 219 条线。三场景及独立解析器全字段对照的复现方法见 [验收说明](docs/validation.md)。
 

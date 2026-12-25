@@ -17,10 +17,6 @@ async fn main {
     println("invalid output format or entity type")
     @env.exit(2)
   }
-  if (args[4] == "-") != (args[5] == "-") {
-    println("an unfiltered tag requires both KEY and VALUE to be -")
-    @env.exit(2)
-  }
   let bounds = if args.length() == 10 {
     let rectangle = @moonosm.Bounds::{
       south: @string.parse_double(args[6][:]),
@@ -55,7 +51,7 @@ async fn main {
     )
     @env.exit(2)
   }
-  let tags = if args[4] == "-" {
+  let tags = if args[4] == "-" && args[5] == "-" {
     []
   } else {
     [@moonosm.Tag::{ key: args[4], value: args[5], }]

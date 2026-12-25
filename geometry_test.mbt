@@ -168,3 +168,118 @@ test "one nanodegree of extent survives exact grid boundaries" {
   assert_eq(lines[0][0].lon_nanodegrees, 15L)
   assert_eq(lines[0][1].lon_nanodegrees, 16L)
 }
+
+///|
+test "exact corner touch selects a way in either direction without emitting a line" {
+  let bounds = @moonosm.Bounds::{
+    west: 1.5,
+    south: 42.5,
+    east: 1.54,
+    north: 42.52,
+  }
+  let query = @moonosm.Query::{ ..@moonosm.Query::all(), bounds: Some(bounds), }
+  let nodes = [
+    geometry_node(1L, 42501000000L, 1499000000L),
+    geometry_node(2L, 42498000000L, 1502000000L),
+    geometry_node(3L, 42497999999L, 1502000000L),
+  ]
+  let index = @moonosm.NodeIndex::from_entities(nodes)
+  let ways = [
+    @moonosm.Way(id=1L, refs=[1L, 2L], tags=[]),
+    @moonosm.Way(id=2L, refs=[2L, 1L], tags=[]),
+    @moonosm.Way(id=3L, refs=[1L, 3L], tags=[]),
+  ]
+  let selected = @moonosm.select_entities_with_geometry(ways, query, index)
+  assert_eq(selected.length(), 2)
+  assert_eq(selected[0].id(), 1L)
+  assert_eq(selected[1].id(), 2L)
+  assert_eq(
+    @moonosm.encode_geojson_in_bounds(selected, index, bounds).unwrap(),
+    "{\"type\":\"FeatureCollection\",\"features\":[]}",
+  )
+}
+
+///|
+test "near vertical crossing keeps its midpoint and ten nanodegree visible span" {
+  let bounds = @moonosm.Bounds::{
+    west: 128.0,
+    south: 40.0,
+    east: 129.0,
+    north: 40.00781251,
+  }
+  let nodes = [
+    geometry_node(1L, 40000000000L, 127999999999L),
+    geometry_node(2L, 40015625000L, 128000000001L),
+  ]
+  let index = @moonosm.NodeIndex::from_entities(nodes)
+  for refs in [[1L, 2L], [2L, 1L]] {
+    let way = @moonosm.Way(id=1L, refs~, tags=[])
+    let geometry = @moonosm.resolve_way_geometry(way, index).unwrap()
+    let lines = @moonosm.clip_way_geometry(geometry, bounds).unwrap()
+    assert_eq(lines.length(), 1)
+    let entry = if refs[0] == 1L { 0 } else { 1 }
+    assert_eq(lines[0][entry].lat_nanodegrees, 40007812500L)
+    assert_eq(lines[0][1 - entry].lat_nanodegrees, 40007812510L)
+  }
+}
+
+///|
+test "an outside turn separates runs even when both intersections round to one coordinate" {
+  let bounds = @moonosm.Bounds::{
+    west: 1.5,
+    south: 42.5,
+    east: 1.54,
+    north: 42.52,
+  }
+  let nodes = [
+    geometry_node(1L, 42509996000L, 1501000000L),
+    geometry_node(2L, 42510000000L, 1499999900L),
+    geometry_node(3L, 42510004000L, 1501000000L),
+  ]
+  let index = @moonosm.NodeIndex::from_entities(nodes)
+  let way = @moonosm.Way(id=7L, refs=[1L, 2L, 3L], tags=[])
+  let lines = @moonosm.clip_way_geometry(
+    @moonosm.resolve_way_geometry(way, index).unwrap(),
+    bounds,
+  ).unwrap()
+  assert_eq(lines.length(), 2)
+  assert_eq(lines[0][1].lat_nanodegrees, 42510000000L)
+  assert_eq(lines[1][0].lat_nanodegrees, 42510000000L)
+  assert_true(
+    @moonosm.encode_geojson_in_bounds([way], index, bounds)
+    .unwrap()
+    .contains("MultiLineString"),
+  )
+}
+
+///|
+test "global spans round negative half ties identically in both directions" {
+  // At the prime meridian latitude is -0.5 nanodegrees. A 64-bit
+  // intermediate product cannot represent the full span times the numerator.
+  let nodes = [
+    geometry_node(1L, -90000000000L, -180000000000L),
+    geometry_node(2L, 89999999999L, 180000000000L),
+  ]
+  let index = @moonosm.NodeIndex::from_entities(nodes)
+  let bounds = @moonosm.Bounds::{
+    west: 0.0,
+    south: -90.0,
+    east: 90.0,
+    north: 90.0,
+  }
+  for refs in [[1L, 2L], [2L, 1L]] {
+    let way = @moonosm.Way(id=1L, refs~, tags=[])
+    let geometry = @moonosm.resolve_way_geometry(way, index).unwrap()
+    let parts = @moonosm.clip_way_geometry(geometry, bounds).unwrap()
+    assert_eq(parts.length(), 1)
+    let left = if refs[0] == 1L { 0 } else { 1 }
+    assert_eq(parts[0][left].lat_nanodegrees, 0L)
+    assert_eq(parts[0][1 - left].lat_nanodegrees, 44999999999L)
+    // A tiny displacement west of zero puts the first endpoint below the tie.
+    let shifted = @moonosm.clip_way_geometry(geometry, {
+      ..bounds,
+      west: -1.0e-310,
+    }).unwrap()
+    assert_eq(shifted[0][left].lat_nanodegrees, -1L)
+  }
+}

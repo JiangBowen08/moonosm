@@ -273,7 +273,7 @@ test "file entity budget is shared across primitive blocks" {
   }
   assert_true(
     @moonosm.decode_file(Bytes::from_array(file), limits)
-    is Err(@moonosm.LimitExceeded(limit="entities", value=1)),
+    is Err(@moonosm.LimitExceeded(limit="entities", value=2)),
   )
 }
 

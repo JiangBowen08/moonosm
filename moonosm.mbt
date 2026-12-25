@@ -47,11 +47,23 @@ pub(all) struct Limits {
 }
 
 ///|
+// PBF uses strict upper bounds; Limits fields are inclusive user ceilings.
+const MAX_HEADER_SIZE : Int32 = 65535
+
+///|
+const MAX_RAW_SIZE : Int32 = 33554431
+
+///|
+fn Limits::raw_ceiling(self : Limits) -> Int32 {
+  self.max_raw_bytes.min(MAX_RAW_SIZE)
+}
+
+///|
 pub fn Limits::default() -> Limits {
   {
-    max_header_bytes: 64 * 1024,
+    max_header_bytes: MAX_HEADER_SIZE,
     max_blob_bytes: 32 * 1024 * 1024,
-    max_raw_bytes: 64 * 1024 * 1024,
+    max_raw_bytes: MAX_RAW_SIZE,
     max_string_bytes: 1024 * 1024,
     max_entities: 2_000_000,
   }

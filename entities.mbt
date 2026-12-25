@@ -4,12 +4,23 @@ pub fn decode_primitive_block(
   data : Bytes,
   limits : Limits,
 ) -> Result[Array[Entity], OsmError] {
+  decode_block_after(data, limits, 0)
+}
+
+///|
+// Keep the file-wide ceiling intact so every group reports the same first
+// rejected ordinal. The public block entry starts counting at zero.
+fn decode_block_after(
+  data : Bytes,
+  limits : Limits,
+  preceding : Int32,
+) -> Result[Array[Entity], OsmError] {
   let reader = ProtoReader::new(data)
   match limits.validate() {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  if data.length() > limits.max_raw_bytes {
+  if data.length() > limits.raw_ceiling() {
     return Err(LimitExceeded(limit="raw bytes", value=data.length()))
   }
   let strings : Array[String] = []
@@ -63,16 +74,14 @@ pub fn decode_primitive_block(
           granularity,
           lat_offset,
           lon_offset,
-          limits.max_entities - entities.length(),
+          limits.max_entities,
+          preceding=preceding + entities.length(),
         ) {
         Ok(decoded) =>
           for entity in decoded {
             entities.push(entity)
           }
         Err(problem) => return Err(problem)
-      }
-      if entities.length() > limits.max_entities {
-        return Err(LimitExceeded(limit="entities", value=entities.length()))
       }
     }
     Ok(entities)
@@ -112,25 +121,57 @@ fn read_string_table(
 }
 
 ///|
+fn entity_limit_error(ceiling : Int32) -> OsmError {
+  // LimitExceeded.value is Int32; saturate rather than wrapping at its limit.
+  LimitExceeded(
+    limit="entities",
+    value=if ceiling == 0x7fffffff { ceiling } else { ceiling + 1 },
+  )
+}
+
+///|
+priv struct DenseColumns {
+  ids : Array[Int64]
+  lats : Array[Int64]
+  lons : Array[Int64]
+  key_values : Array[Int32]
+}
+
+///|
 fn decode_primitive_group(
   data : Bytes,
   strings : Array[String],
   granularity : Int32,
   lat_offset : Int64,
   lon_offset : Int64,
-  remaining : Int32,
+  ceiling : Int32,
+  preceding~ : Int32 = 0,
 ) -> Result[Array[Entity], OsmError] {
   let reader = ProtoReader::new(data)
   let entities : Array[Entity] = []
+  let mut dense : DenseColumns? = None
+  let remaining = ceiling - preceding
+  let mut group_kind = 0
   while !reader.at_end() {
     let field_tag = reader.read_tag()
+    // OSM groups are homogeneous (including ChangeSet, which we skip).
+    // Future unknown extension fields do not change the group's kind.
+    let kind = field_tag >> 3
+    if (field_tag & 7) == 2 && kind >= 1 && kind <= 5 {
+      if group_kind != 0 && group_kind != kind {
+        return Err(
+          InvalidPrimitive(reason="mixed entity types in PrimitiveGroup"),
+        )
+      }
+      group_kind = kind
+    }
     if (
         field_tag == proto_tag(1, 2) ||
         field_tag == proto_tag(3, 2) ||
         field_tag == proto_tag(4, 2)
       ) &&
       entities.length() >= remaining {
-      return Err(LimitExceeded(limit="entities", value=remaining + 1))
+      return Err(entity_limit_error(ceiling))
     }
     if field_tag == proto_tag(1, 2) {
       match
@@ -145,19 +186,18 @@ fn decode_primitive_group(
         Err(problem) => return Err(problem)
       }
     } else if field_tag == proto_tag(2, 2) {
-      match
-        decode_dense_nodes(
-          reader.read_bytes(),
-          strings,
-          granularity,
-          lat_offset,
-          lon_offset,
-          remaining - entities.length(),
-        ) {
-        Ok(decoded) =>
-          for entity in decoded {
-            entities.push(entity)
-          }
+      // PrimitiveGroup.dense is a singular embedded message. Repeated wire
+      // occurrences append to each column, not to an already decoded stream.
+      let columns = match dense {
+        Some(d) => d
+        None => {
+          let d = DenseColumns::{ ids: [], lats: [], lons: [], key_values: [], }
+          dense = Some(d)
+          d
+        }
+      }
+      match read_dense_part(reader.read_bytes(), columns, remaining, ceiling) {
+        Ok(_) => ()
         Err(problem) => return Err(problem)
       }
     } else if field_tag == proto_tag(3, 2) {
@@ -173,14 +213,11 @@ fn decode_primitive_group(
     } else {
       reader.skip(field_tag & 7)
     }
-    if reader.failed || entities.length() > remaining {
-      return Err(
-        InvalidPrimitive(reason="malformed or oversized PrimitiveGroup"),
-      )
-    }
   }
   if reader.failed {
     Err(InvalidPrimitive(reason="truncated PrimitiveGroup"))
+  } else if dense is Some(columns) {
+    decode_dense_nodes(columns, strings, granularity, lat_offset, lon_offset)
   } else {
     Ok(entities)
   }
@@ -244,39 +281,50 @@ fn decode_node(
 }
 
 ///|
-fn decode_dense_nodes(
+fn read_dense_part(
   data : Bytes,
-  strings : Array[String],
-  granularity : Int32,
-  lat_offset : Int64,
-  lon_offset : Int64,
+  columns : DenseColumns,
   remaining : Int32,
-) -> Result[Array[Entity], OsmError] {
+  ceiling : Int32,
+) -> Result[Unit, OsmError] {
   let reader = ProtoReader::new(data)
-  let ids : Array[Int64] = []
-  let lats : Array[Int64] = []
-  let lons : Array[Int64] = []
-  let key_values : Array[Int32] = []
+  let { ids, lats, lons, key_values, } = columns
   while !reader.at_end() {
     let field_tag = reader.read_tag()
     if field_tag == proto_tag(1, 2) || field_tag == proto_tag(1, 0) {
-      read_packed_sints(reader, field_tag, ids)
+      read_packed_sints(reader, field_tag, ids, max_count=remaining)
     } else if field_tag == proto_tag(8, 2) || field_tag == proto_tag(8, 0) {
-      read_packed_sints(reader, field_tag, lats)
+      read_packed_sints(reader, field_tag, lats, max_count=remaining)
     } else if field_tag == proto_tag(9, 2) || field_tag == proto_tag(9, 0) {
-      read_packed_sints(reader, field_tag, lons)
+      read_packed_sints(reader, field_tag, lons, max_count=remaining)
     } else if field_tag == proto_tag(10, 2) || field_tag == proto_tag(10, 0) {
       read_indices_field(reader, field_tag, key_values)
     } else {
       reader.skip(field_tag & 7)
     }
+    if ids.length() > remaining ||
+      lats.length() > remaining ||
+      lons.length() > remaining {
+      return Err(entity_limit_error(ceiling))
+    }
   }
-  if ids.length() > remaining {
-    return Err(LimitExceeded(limit="entities", value=ids.length()))
+  if reader.failed {
+    Err(InvalidPrimitive(reason="malformed DenseNodes fragment"))
+  } else {
+    Ok(())
   }
-  if reader.failed ||
-    ids.length() != lats.length() ||
-    ids.length() != lons.length() {
+}
+
+///|
+fn decode_dense_nodes(
+  columns : DenseColumns,
+  strings : Array[String],
+  granularity : Int32,
+  lat_offset : Int64,
+  lon_offset : Int64,
+) -> Result[Array[Entity], OsmError] {
+  let { ids, lats, lons, key_values, } = columns
+  if ids.length() != lats.length() || ids.length() != lons.length() {
     Err(InvalidPrimitive(reason="inconsistent or oversized DenseNodes arrays"))
   } else {
     let output : Array[Entity] = []
@@ -314,6 +362,9 @@ fn decode_dense_nodes(
             )
         }
         kv += 2
+      }
+      if has_duplicate_keys(node_tags) {
+        return Err(InvalidPrimitive(reason="duplicate tag key"))
       }
       if key_values.length() > 0 {
         if kv >= key_values.length() {
@@ -508,12 +559,14 @@ fn read_packed_sints(
   reader : ProtoReader,
   field_tag : Int32,
   output : Array[Int64],
+  max_count~ : Int32 = 0x7fffffff,
 ) -> Unit {
   if (field_tag & 7) == 0 {
     output.push(read_sint64(reader))
   } else {
     let packed = ProtoReader::new(reader.read_bytes())
-    while !packed.at_end() {
+    // Retain at most the first over-budget element for the caller to reject.
+    while !packed.at_end() && output.length() <= max_count {
       output.push(read_sint64(packed))
     }
     if packed.failed {
@@ -543,13 +596,34 @@ fn decode_tags(
           return Err(InvalidPrimitive(reason="tag string index out of range"))
       }
     }
+    if has_duplicate_keys(tags) {
+      return Err(InvalidPrimitive(reason="duplicate tag key"))
+    }
     Ok(tags)
   }
 }
 
 ///|
+// Two string table slots can contain the same text. Check the resolved keys
+// per entity so exact filtering and JSON object consumers always agree.
+fn has_duplicate_keys(tags : Array[Tag]) -> Bool {
+  if tags.length() < 2 {
+    return false
+  }
+  let seen : Map[String, Unit] = Map::Map([])
+  for tag in tags {
+    if seen.contains(tag.key) {
+      return true
+    }
+    seen.set(tag.key, ())
+  }
+  false
+}
+
+///|
 fn lookup_string(strings : Array[String], index : Int32) -> String? {
-  if index < 0 || index >= strings.length() {
+  // Zero separates DenseNodes tags. A real empty value has its own entry.
+  if index <= 0 || index >= strings.length() {
     None
   } else {
     Some(strings[index])

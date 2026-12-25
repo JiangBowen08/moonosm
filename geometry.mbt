@@ -178,10 +178,8 @@ pub fn clip_way_geometry(
         let clipped_finish = inside(last)
         if current.length() == 0 {
           current.push(clipped_start)
-        } else if !coordinates_equal(
-            current[current.length() - 1],
-            clipped_start,
-          ) {
+        } else if !coordinate_in_bounds(start, bounds) ||
+          !coordinates_equal(current[current.length() - 1], clipped_start) {
           if current.length() > 1 {
             clipped.push(current.copy())
           }
@@ -296,43 +294,119 @@ fn segment_intersects_bounds(
 }
 
 ///|
+// Segment parameters use positive denominators. Products of two geographic
+// nanodegree spans can exceed Int64, even though each coordinate fits easily.
+priv struct ClipRatio {
+  num : BigInt
+  den : BigInt
+}
+
+///|
+// Interpret a grid edge exactly as Coordinate::latitude/longitude does. For
+// a genuine fractional edge retain the supplied Double's binary fraction;
+// rounding it to a grid line before clipping could select a disjoint way.
+fn edge_nanodegrees(degrees : Double) -> ClipRatio {
+  let nearest = (degrees * 1000000000.0).round().to_int64()
+  if nearest.to_double() / 1000000000.0 == degrees {
+    return { num: BigInt::from_int64(nearest), den: 1N, }
+  }
+  // Bounds::valid restricts the magnitude to 180, so the exponent always
+  // leaves a denominator. Subnormal doubles have no implicit leading bit.
+  let bits = degrees.abs().reinterpret_as_int64()
+  let exponent = (bits >> 52).to_int()
+  let mantissa = (bits & 0xfffffffffffffL) +
+    (if exponent == 0 { 0L } else { 1L << 52 })
+  let scale = if degrees < 0.0 { -1000000000N } else { 1000000000N }
+  {
+    num: BigInt::from_int64(mantissa) * scale,
+    den: 1N << (1075 - exponent.max(1)),
+  }
+}
+
+///|
+fn crossing_ratio(a : Int64, b : Int64, degrees : Double) -> ClipRatio {
+  let edge = edge_nanodegrees(degrees)
+  let origin = BigInt::from_int64(a)
+  let num = edge.num - origin * edge.den
+  let den = (BigInt::from_int64(b) - origin) * edge.den
+  if b > a {
+    { num, den, }
+  } else {
+    { num: -num, den: -den, }
+  }
+}
+
+///|
 fn clip_segment(
   start : Coordinate,
   finish : Coordinate,
   bounds : Bounds,
 ) -> (Coordinate, Coordinate)? {
   let x0 = start.longitude()
+  let x1 = finish.longitude()
   let y0 = start.latitude()
-  let dx = finish.longitude() - x0
-  let dy = finish.latitude() - y0
-  let p = [-dx, dx, -dy, dy]
-  let q = [
-    x0 - bounds.west,
-    bounds.east - x0,
-    y0 - bounds.south,
-    bounds.north - y0,
-  ]
-  let mut lower = 0.0
-  let mut upper = 1.0
-  for edge in 0..<4 {
-    if p[edge] == 0.0 {
-      if q[edge] < 0.0 {
-        return None
-      }
-    } else {
-      let ratio = q[edge] / p[edge]
-      if p[edge] < 0.0 {
-        if ratio > upper {
-          return None
+  let y1 = finish.latitude()
+  // Most segments are wholly inside or wholly beyond a single edge.
+  if x0.max(x1) < bounds.west ||
+    x0.min(x1) > bounds.east ||
+    y0.max(y1) < bounds.south ||
+    y0.min(y1) > bounds.north {
+    return None
+  }
+  if coordinate_in_bounds(start, bounds) && coordinate_in_bounds(finish, bounds) {
+    return Some((start, finish))
+  }
+  let mut lower = ClipRatio::{ num: 0N, den: 1N, }
+  let mut upper = ClipRatio::{ num: 1N, den: 1N, }
+  fn cut(
+    a : Int64,
+    b : Int64,
+    edge : Double,
+    outside_a : Bool,
+    outside_b : Bool,
+  ) -> Unit {
+    if outside_a || outside_b {
+      // Exactly one endpoint is outside, so a != b.
+      let t = crossing_ratio(a, b, edge)
+      if outside_a {
+        if t.num * lower.den > lower.num * t.den {
+          lower = t
         }
-        lower = lower.max(ratio)
-      } else {
-        if ratio < lower {
-          return None
-        }
-        upper = upper.min(ratio)
+      } else if t.num * upper.den < upper.num * t.den {
+        upper = t
       }
     }
+  }
+  cut(
+    start.lon_nanodegrees,
+    finish.lon_nanodegrees,
+    bounds.west,
+    x0 < bounds.west,
+    x1 < bounds.west,
+  )
+  cut(
+    start.lon_nanodegrees,
+    finish.lon_nanodegrees,
+    bounds.east,
+    x0 > bounds.east,
+    x1 > bounds.east,
+  )
+  cut(
+    start.lat_nanodegrees,
+    finish.lat_nanodegrees,
+    bounds.south,
+    y0 < bounds.south,
+    y1 < bounds.south,
+  )
+  cut(
+    start.lat_nanodegrees,
+    finish.lat_nanodegrees,
+    bounds.north,
+    y0 > bounds.north,
+    y1 > bounds.north,
+  )
+  if lower.num * upper.den > upper.num * lower.den {
+    return None
   }
   Some(
     (
@@ -346,15 +420,25 @@ fn clip_segment(
 fn interpolate_coordinate(
   start : Coordinate,
   finish : Coordinate,
-  ratio : Double,
+  ratio : ClipRatio,
 ) -> Coordinate {
-  let latitude = start.lat_nanodegrees.to_double() +
-    (finish.lat_nanodegrees - start.lat_nanodegrees).to_double() * ratio
-  let longitude = start.lon_nanodegrees.to_double() +
-    (finish.lon_nanodegrees - start.lon_nanodegrees).to_double() * ratio
+  if ratio.num == 0N {
+    return start
+  }
+  if ratio.num == ratio.den {
+    return finish
+  }
+  // Measure from the lesser coordinate. Half ties go towards positive
+  // infinity like Double::round, independent of traversal direction.
+  fn axis(a : Int64, b : Int64) -> Int64 {
+    let origin = BigInt::from_int64(a.min(b))
+    let span = BigInt::from_int64(a.max(b)) - origin
+    let distance = if a <= b { ratio.num } else { ratio.den - ratio.num }
+    (origin + (span * distance + ratio.den / 2N) / ratio.den).to_int64()
+  }
   {
-    lat_nanodegrees: latitude.round().to_int64(),
-    lon_nanodegrees: longitude.round().to_int64(),
+    lat_nanodegrees: axis(start.lat_nanodegrees, finish.lat_nanodegrees),
+    lon_nanodegrees: axis(start.lon_nanodegrees, finish.lon_nanodegrees),
   }
 }
 

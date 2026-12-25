@@ -19,8 +19,23 @@ fn decode_coordinate(
   let scale = granularity.to_int64()
   let max = 9223372036854775807L
   let min = -9223372036854775807L - 1L
-  if scale <= 0L || value > max / scale || value < min / scale {
-    return Err(InvalidPrimitive(reason="coordinate multiplication overflow"))
+  if scale <= 0L {
+    return Err(
+      InvalidPrimitive(reason="coordinate granularity must be positive"),
+    )
+  }
+  // The offset can bring an out-of-Int64 product back into geographic range.
+  // Keep the common path allocation-free and narrow only the final value.
+  if value > max / scale || value < min / scale {
+    let exact = BigInt::from_int64(value) * BigInt::from_int64(scale) +
+      BigInt::from_int64(offset)
+    let limit = BigInt::from_int64(extent)
+    if exact < -limit || exact > limit {
+      return Err(
+        InvalidPrimitive(reason="coordinate outside geographic extent"),
+      )
+    }
+    return Ok(exact.to_int64())
   }
   let result = match checked_add(value * scale, offset) {
     Ok(v) => v

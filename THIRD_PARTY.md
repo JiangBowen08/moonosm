@@ -35,7 +35,7 @@ SOFTWARE.
 | 来源与用途 | 许可与分发边界 |
 | --- | --- |
 | [OSM-binary](https://github.com/openstreetmap/OSM-binary) 的 `fileformat.proto`、`osmformat.proto` | 按 MIT 许可的格式定义实现 wire 解析，未打包 schema 或上游解析器。若复制实质内容，保留其版权与许可。 |
-| 工具链提供的 [moonbitlang/core](https://github.com/moonbitlang/core)（zlib、UTF-8、异步文件等） | Apache-2.0 及其 [NOTICE](https://github.com/moonbitlang/core/blob/main/NOTICE) 所列第三方条款。源码仅引用接口；分发包含依赖的构建产物前须按实际组件随附适用许可证、通知和修改说明。工具链本身不随包提供。 |
+| 工具链提供的 [moonbitlang/core](https://github.com/moonbitlang/core)（zlib、UTF-8、BigInt、异步文件等） | Apache-2.0 及其 [NOTICE](https://github.com/moonbitlang/core/blob/main/NOTICE) 所列第三方条款。源码仅引用接口；分发包含依赖的构建产物前须按实际组件随附适用许可证、通知和修改说明。工具链本身不随包提供。 |
 | [Geofabrik Andorra](https://download.geofabrik.de/europe/andorra.html) 实测数据 | © OpenStreetMap contributors，[ODbL](https://www.openstreetmap.org/copyright)。样本及其导出物均外置；使用者公开使用地图须署名并标明许可，公开使用或分发数据库及衍生库时应履行适用的共享和提供义务。 |
 | [osm-pbf-parser 2.3.0](https://registry.npmjs.org/osm-pbf-parser/2.3.0)、[Shapely](https://github.com/shapely/shapely)、[GEOS](https://github.com/libgeos/geos) | 仅外部差分/几何测试；依次为 npm 声明 `MIT and LGPL`、BSD-3-Clause、LGPL-2.1。没有把这些库编入 MoonOSM。若另行捆绑，应逐文件核对，保留版权、许可与免责声明，并履行适用的 LGPL 源码提供、替换或重新链接等要求。 |
 | [actions/checkout](https://github.com/actions/checkout) | MIT；仅由 GitHub Actions 调用，未在仓库或包中复制其实现。 |

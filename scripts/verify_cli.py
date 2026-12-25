@@ -99,6 +99,28 @@ def main():
             run(f"extract: invalid bound {value}", [valid, output, "jsonl", "all", "-", "-",
                 value, "0", "1", "1"], 2, "invalid bounds", "extract")
             assert output.read_bytes() == sentinel
+        # Only the pair (-, -) disables filtering. A single dash is literal.
+        tagged = work / "dash.pbf"
+        strings = b"".join(field(1, value) for value in (b"", b"name", b"-", b"key"))
+        group = b"".join(field(1, bytes([8, node_id * 2, 16, key, 24, value, 64, 0, 72, 0]))
+                         for node_id, key, value in ((1, 1, 2), (2, 2, 3)))
+        tagged.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6"))
+                           + frame("OSMData", field(1, strings) + field(2, group)))
+        for key, value, ids in [("name", "-", [1]), ("-", "key", [2]), ("-", "-", [1, 2])]:
+            run(f"extract: tag {key} {value}", [tagged, output, "jsonl", "nodes", key, value],
+                0, example="extract")
+            assert [json.loads(line)["id"] for line in output.read_bytes().splitlines()] == ids
+        # Duplicate keys could pass the A filter but parse as B downstream.
+        duplicate = work / "duplicate.pbf"
+        strings = b"".join(field(1, v) for v in (b"", b"name", b"A", b"B", b"name"))
+        node = bytes.fromhex("08 02 12 02 01 04 1a 02 02 03 40 00 48 00")
+        duplicate.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6"))
+                              + frame("OSMData", field(1, strings) + field(2, field(1, node))))
+        for fmt in ("jsonl", "geojson"):
+            output.write_bytes(sentinel)
+            run(f"extract: reject duplicate keys in {fmt}",
+                [duplicate, output, fmt, "nodes", "name", "A"], 1, "duplicate tag key", "extract")
+            assert output.read_bytes() == sentinel
         assert valid.read_bytes() == original
     print(json.dumps({"status": "passed", "cases": cases}, ensure_ascii=False))
 

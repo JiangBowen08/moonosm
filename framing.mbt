@@ -63,10 +63,21 @@ pub fn read_blocks(
     }
     let header_length = read_u32_be(data, cursor)
     cursor += 4
-    if header_length <= 0 {
+    // The frame prefix is unsigned; HeaderTooLarge.size is only Int32.
+    // Preserve the exact length and frame offset when the high bit is set.
+    if header_length < 0 {
+      let size = header_length.to_int64() & 0xffffffffL
+      return Err(
+        InvalidHeader(
+          offset=frame_offset,
+          reason="BlobHeader exceeds byte limit: \{size}",
+        ),
+      )
+    }
+    if header_length == 0 {
       return Err(InvalidHeader(offset=frame_offset, reason="empty header"))
     }
-    if header_length > limits.max_header_bytes {
+    if header_length > limits.max_header_bytes.min(MAX_HEADER_SIZE) {
       return Err(HeaderTooLarge(size=header_length))
     }
     if header_length > data.length() - cursor {
@@ -164,6 +175,7 @@ pub fn decode_raw_blob(
   if data.length() > limits.max_blob_bytes {
     return Err(BlobTooLarge(size=data.length()))
   }
+  let raw_ceiling = limits.raw_ceiling()
   let mut raw : Bytes? = None
   let mut zlib_data : Bytes? = None
   let mut expected_size = -1L
@@ -180,6 +192,14 @@ pub fn decode_raw_blob(
         reader.failed = true
       }
       expected_size = reader.read_varint()
+      if expected_size < 0L || expected_size > 0x7fffffffL {
+        return Err(
+          InvalidPayload(
+            offset=reader.pos,
+            reason="raw_size outside nonnegative int32 range",
+          ),
+        )
+      }
       has_expected_size = true
     } else if tag == proto_tag(3, 2) {
       data_fields += 1
@@ -217,10 +237,10 @@ pub fn decode_raw_blob(
   } else {
     match raw {
       Some(bytes) =>
-        if bytes.length() > limits.max_raw_bytes {
+        if bytes.length() > raw_ceiling {
           Err(LimitExceeded(limit="raw bytes", value=bytes.length()))
         } else if has_expected_size &&
-          (expected_size < 0 || expected_size != bytes.length().to_int64()) {
+          expected_size != bytes.length().to_int64() {
           Err(
             InvalidPayload(
               offset=0,
@@ -233,20 +253,17 @@ pub fn decode_raw_blob(
       None =>
         match zlib_data {
           Some(compressed) =>
-            if !has_expected_size || expected_size < 0 {
+            if !has_expected_size {
               Err(
                 InvalidPayload(offset=0, reason="zlib Blob is missing raw_size"),
               )
-            } else if expected_size > limits.max_raw_bytes.to_int64() {
+            } else if expected_size > raw_ceiling.to_int64() {
               Err(
-                LimitExceeded(limit="raw bytes", value=limits.max_raw_bytes + 1),
+                LimitExceeded(limit="raw bytes", value=expected_size.to_int()),
               )
             } else {
               let decoded = Ok(
-                @zlib.decompress(
-                  compressed,
-                  max_output_bytes=limits.max_raw_bytes,
-                ),
+                @zlib.decompress(compressed, max_output_bytes=raw_ceiling),
               ) catch {
                 _ =>
                   Err(InvalidPayload(offset=0, reason="invalid zlib Blob data"))
@@ -310,21 +327,9 @@ pub fn decode_file(
         Ok(value) => value
         Err(problem) => return Err(problem)
       }
-      let block_limits = Limits::{
-        ..limits,
-        max_entities: limits.max_entities - entities.length(),
-      }
-      let decoded = match decode_primitive_block(raw, block_limits) {
+      let decoded = match decode_block_after(raw, limits, entities.length()) {
         Ok(value) => value
         Err(problem) => return Err(problem)
-      }
-      if decoded.length() > limits.max_entities - entities.length() {
-        return Err(
-          LimitExceeded(
-            limit="entities",
-            value=entities.length() + decoded.length(),
-          ),
-        )
       }
       for entity in decoded {
         entities.push(entity)

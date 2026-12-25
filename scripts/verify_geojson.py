@@ -89,8 +89,11 @@ def fixture():
     # A missing reference must never result in an invented partial line.
     missing_id = 9007199254740993 + len(paths)
     ways.append(scalar(1, missing_id) + data(8, sint(1) + sint(node_id+999)))
-    group = b''.join(data(1, n) for n in nodes) + b''.join(data(3, w) for w in ways)
-    primitive = data(1, table) + data(2, group) + scalar(17, 1)
+    # OSM requires one entity type per PrimitiveGroup. Keep the same IDs,
+    # coordinates, order, missing reference and all geometry expectations.
+    node_group = b''.join(data(1, n) for n in nodes)
+    way_group = b''.join(data(3, w) for w in ways)
+    primitive = data(1, table) + data(2, node_group) + data(2, way_group) + scalar(17, 1)
     pbf = (frame('OSMHeader', data(4, b'OsmSchema-V0.6')) +
            frame('OSMData', primitive))
     return pbf, expected, node_id, missing_id

@@ -39,13 +39,16 @@ test "granularity does not wrap from large protobuf integer" {
 test "DenseNodes requires one delimiter per tagged node" {
   let strings = ["", "k", "v"]
   assert_true(
-    decode_dense_nodes(
-      b"\x08\x02\x40\x00\x48\x00\x50\x01\x50\x02", strings, 100, 0L, 0L, 10,
+    decode_primitive_group(
+      b"\x12\x0a\x08\x02\x40\x00\x48\x00\x50\x01\x50\x02", strings, 100, 0L, 0L,
+      10,
     )
     is Err(_),
   )
   assert_eq(
-    decode_dense_nodes(b"\x08\x02\x40\x00\x48\x00", strings, 100, 0L, 0L, 10)
+    decode_primitive_group(
+      b"\x12\x06\x08\x02\x40\x00\x48\x00", strings, 100, 0L, 0L, 10,
+    )
     .unwrap()
     .length(),
     1,
@@ -72,7 +75,14 @@ test "entity budget refuses construction before decoding the next entity" {
     is Err(LimitExceeded(limit="entities", value=1)),
   )
   assert_true(
-    decode_dense_nodes(b"\x08\x02\x40\x00\x48\x00", [""], 100, 0L, 0L, 0)
+    decode_primitive_group(
+      b"\x12\x06\x08\x02\x40\x00\x48\x00",
+      [""],
+      100,
+      0L,
+      0L,
+      0,
+    )
     is Err(LimitExceeded(limit="entities", value=1)),
   )
 }
@@ -88,4 +98,137 @@ test "ordinary Node IDs use signed zigzag rather than Way int64 encoding" {
     -42L,
   )
   assert_eq(decode_way(b"\x08\x2a", [""]).unwrap().id(), 42L)
+}
+
+///|
+test "same-group DenseNodes merge columns and deltas but not across groups" {
+  // Nodes (10, 2, 3), (11, 1, 5) in units of 100 nanodegrees. Mix
+  // packed and unpacked columns and split a tag between messages.
+  let rows = b"\x12\x08\x08\x14\x40\x04\x48\x06\x50\x00\x12\x0b\x08\x02\x40\x01\x48\x04\x52\x03\x01\x02\x00"
+  let columns = b"\x12\x08\x0a\x02\x14\x02\x52\x02\x00\x01\x12\x0c\x42\x02\x04\x01\x4a\x02\x06\x04\x52\x02\x02\x00"
+  for group in [rows, columns] {
+    let nodes = decode_primitive_group(group, ["", "k", "v"], 100, 0L, 0L, 2).unwrap()
+    assert_eq(nodes.length(), 2)
+    assert_eq(nodes[0].id(), 10L)
+    assert_true(
+      nodes[1]
+      is Node(
+        id=11L,
+        coordinate={ lat_nanodegrees: 100L, lon_nanodegrees: 500L, },
+        tags=[{ key: "k", value: "v", }],
+      ),
+    )
+  }
+  let separate = b"\x0a\x02\x0a\x00\x12\x08\x12\x06\x08\x14\x40\x04\x48\x06\x12\x08\x12\x06\x08\x02\x40\x01\x48\x04"
+  let nodes = decode_primitive_block(separate, Limits::default()).unwrap()
+  assert_eq(nodes[1].id(), 1L)
+}
+
+///|
+test "entity diagnostics count the first rejected entity across groups and dense columns" {
+  let prefix = b"\x0a\x02\x0a\x00\x12\x0e\x12\x0c\x0a\x02\x02\x02\x42\x02\x00\x00\x4a\x02\x00\x00"
+  let limits = Limits::{ ..Limits::default(), max_entities: 2, }
+  for
+    tail in [
+      b"\x12\x04\x1a\x02\x08\x01", b"\x12\x08\x12\x06\x08\x02\x40\x00\x48\x00",
+    ] {
+    assert_true(
+      decode_primitive_block(prefix + tail, limits)
+      is Err(LimitExceeded(limit="entities", value=3)),
+    )
+  }
+  assert_true(
+    decode_primitive_block(prefix, { ..limits, max_entities: 0, })
+    is Err(LimitExceeded(limit="entities", value=1)),
+  )
+}
+
+///|
+test "string table index zero is reserved, not an empty tag or member role" {
+  let strings = ["", "k", ""]
+  assert_true(decode_tags([1], [0], strings) is Err(_))
+  assert_true(decode_tags([0], [1], strings) is Err(_))
+  assert_true(decode_tags([1], [2], strings) is Ok([{ key: "k", value: "", }]))
+  assert_true(
+    decode_primitive_group(
+      b"\x12\x0b\x08\x02\x40\x00\x48\x00\x52\x03\x01\x00\x00", strings, 100, 0L,
+      0L, 2,
+    )
+    is Err(_),
+  )
+  assert_true(
+    decode_relation(b"\x08\x01\x40\x00\x48\x02\x50\x00", strings) is Err(_),
+  )
+  assert_true(
+    decode_relation(b"\x08\x01\x40\x02\x48\x02\x50\x00", strings) is Ok(_),
+  )
+}
+
+///|
+test "one primitive type per group, while unknown fields remain skippable" {
+  let node = b"\x0a\x06\x08\x02\x40\x00\x48\x00"
+  let way = b"\x1a\x02\x08\x02"
+  let relation = b"\x22\x02\x08\x03"
+  let dense = b"\x12\x06\x08\x02\x40\x00\x48\x00"
+  for
+    group in [
+      node + way,
+      way + relation,
+      dense + node,
+      relation + dense,
+      way + b"\x2a\x02\x08\x04",
+    ] {
+    assert_true(
+      decode_primitive_group(group, [""], 100, 0L, 0L, 2)
+      is Err(InvalidPrimitive(..)),
+    )
+  }
+  assert_eq(
+    decode_primitive_group(way + b"\x7a\x00" + way, [""], 100, 0L, 0L, 2)
+    .unwrap()
+    .length(),
+    2,
+  )
+}
+
+///|
+test "a truncated dense fragment cannot borrow bytes from the next fragment" {
+  // A missing byte in a packed ID must not be filled by the next message.
+  let group = b"\x12\x02\x0a\x01\x12\x05\x02\x40\x00\x48\x00"
+  assert_true(
+    decode_primitive_group(group, [""], 100, 0L, 0L, 1)
+    is Err(InvalidPrimitive(..)),
+  )
+  assert_true(
+    entity_limit_error(0x7fffffff)
+    is LimitExceeded(limit="entities", value=0x7fffffff),
+  )
+}
+
+///|
+test "tag keys must be unique by text per entity, not by table offset" {
+  let table = ["", "name", "A", "B", "name", "Name"]
+  assert_true(
+    decode_tags([1, 4], [2, 3], table)
+    is Err(InvalidPrimitive(reason="duplicate tag key")),
+  )
+  assert_true(decode_tags([1, 5], [2, 2], table) is Ok(_))
+  let tags = b"\x12\x02\x01\x01\x1a\x02\x02\x02"
+  assert_true(decode_way(b"\x08\x01" + tags, table) is Err(_))
+  assert_true(decode_relation(b"\x08\x01" + tags, table) is Err(_))
+}
+
+///|
+test "dense tag uniqueness resets at each node, not at fragment boundaries" {
+  let table = ["", "name", "A", "B", "name"]
+  let split = b"\x12\x0a\x08\x02\x40\x00\x48\x00\x52\x02\x01\x02\x12\x05\x52\x03\x04\x03\x00"
+  assert_true(
+    decode_primitive_group(split, table, 100, 0L, 0L, 1)
+    is Err(InvalidPrimitive(reason="duplicate tag key")),
+  )
+  let separate = b"\x12\x14\x0a\x02\x02\x02\x42\x02\x00\x00\x4a\x02\x00\x00\x52\x06\x01\x02\x00\x04\x03\x00"
+  assert_eq(
+    decode_primitive_group(separate, table, 100, 0L, 0L, 2).unwrap().length(),
+    2,
+  )
 }
