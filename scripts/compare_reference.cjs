@@ -30,8 +30,13 @@ async function main() {
       assert.equal(actual.id, reference.id, where);
       assert.deepEqual(Object.entries(actual.tags), Object.entries(reference.tags), where);
       if (reference.type === "node") {
-        assert(Math.abs(actual.lat-reference.lat) <= 1e-7, where + " latitude");
-        assert(Math.abs(actual.lon-reference.lon) <= 1e-7, where + " longitude");
+        for (const axis of ["lat", "lon"]) {
+          const value = actual[axis];
+          assert(Number.isFinite(value), `${where} invalid ${axis}`);
+          // The reference computes degrees in floating point. Compare on the
+          // source nanodegree grid, without coercing null/boolean/string to zero.
+          assert.equal(value, Math.round(reference[axis] * 1e9) / 1e9, `${where} ${axis}`);
+        }
       } else if (reference.type === "way") {
         assert.deepEqual(actual.refs, reference.refs, where);
       } else {

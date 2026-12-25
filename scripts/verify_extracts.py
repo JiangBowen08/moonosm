@@ -1,75 +1,172 @@
-"""Independently check three extraction workflows against full JSONL output.
+"""Check the Andorra extracts against the independently compared full JSONL.
 
-Usage: python verify_extracts.py VALIDATION_DIRECTORY
-The full export is separately compared against osm-pbf-parser@2.3.0.
+Usage: python scripts/verify_extracts.py VALIDATION_DIRECTORY
+Run scripts/compare_reference.cjs separately to verify the source JSONL itself.
 """
 import json
 import sys
+from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 
-def clip_segment(a, b):
-    # Liang-Barsky in floating point, independent of the MoonBit nanodegree model.
-    x, y = a
-    dx, dy = b[0] - x, b[1] - y
-    lower, upper = 0.0, 1.0
-    for denominator, numerator in [(-dx, x - 1.50), (dx, 1.54 - x),
-                                   (-dy, y - 42.50), (dy, 42.52 - y)]:
-        if denominator == 0:
-            if numerator < 0:
-                return None
-        elif denominator < 0:
-            lower = max(lower, numerator / denominator)
-        else:
-            upper = min(upper, numerator / denominator)
-        if lower > upper:
-            return None
-    return [(x + lower * dx, y + lower * dy), (x + upper * dx, y + upper * dy)]
+SCALE = 10**9
+BOX = ((1500000000, 1540000000), (42500000000, 42520000000))  # lon, lat
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique_keys(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs), "duplicate JSON key")
+    return result
+
+
+def invalid_constant(value):
+    raise ValueError(f"invalid JSON number: {value}")
+
+
+decoder = json.JSONDecoder(parse_float=Decimal, parse_constant=invalid_constant,
+                           object_pairs_hook=unique_keys)
+
+
+def records(path):
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            row = decoder.decode(line)
+            require(isinstance(row, dict) and type(row.get("id")) is int,
+                    f"{path.name}:{number}: expected an entity with integer ID")
+            yield row
+
+
+def position(coords, label):
+    require(isinstance(coords, list) and len(coords) == 2, f"{label}: expected [lon, lat]")
+    result = []
+    for value, limit in zip(coords, (180, 90)):
+        require(type(value) in (int, Decimal) and -limit <= value <= limit,
+                f"{label}: invalid coordinate")
+        nano = int(value * SCALE)
+        require(Decimal(nano).scaleb(-9) == value, f"{label}: off the nanodegree grid")
+        result.append(nano)
+    return tuple(result)
+
+
+def inside(point, box):
+    return all(lo <= x <= hi for x, (lo, hi) in zip(point, box))
+
+
+def clip_segment(a, b, box):
+    # Enumerate endpoints and exact edge crossings in traversal order. Round
+    # only the resulting interval, with half-grid ties toward positive infinity.
+    params = {0, 1}
+    for x, y, edges in zip(a, b, box):
+        if x != y:
+            params.update(Fraction(edge - x, y - x) for edge in edges)
+    hits = []
+    for t in sorted(params):
+        if 0 <= t <= 1:
+            point = tuple(x + (y - x) * t for x, y in zip(a, b))
+            if inside(point, box):
+                hits.append(tuple((2 * q + 1) // 2 for q in point))
+    return (hits[0], hits[-1]) if hits else None
+
+
+def clipped_lines(points, box=BOX):
+    lines, current = [], []
+    touches = any(inside(p, box) for p in points)
+    for a, b in zip(points, points[1:]):
+        if not inside(a, box):  # even a return to the same rounded edge starts a new part
+            current = []
+        part = clip_segment(a, b, box)
+        if part is None:
+            continue
+        touches = True
+        start, end = part
+        if start == end:
+            continue
+        if not current:
+            current = [start]
+            lines.append(current)
+        current.append(end)
+    return lines, touches
+
+
+def features(path, expected):
+    obj = decoder.decode(path.read_text(encoding="utf-8"))
+    require(isinstance(obj, dict) and obj.get("type") == "FeatureCollection"
+            and isinstance(obj.get("features"), list), f"{path.name}: invalid FeatureCollection")
+    actual = obj["features"]
+    require(len(actual) == len(expected), f"{path.name}: expected {len(expected)}, got {len(actual)}")
+    for feature, (row, kind, coords) in zip(actual, expected):
+        label = f"{path.name}: {row['type']} {row['id']}"
+        require(isinstance(feature, dict) and feature.get("type") == "Feature", f"{label}: not a Feature")
+        props = feature.get("properties")
+        require(isinstance(props, dict) and type(props.get("osm_id")) is int
+                and props["osm_id"] == row["id"] and props.get("osm_type") == row["type"]
+                and props.get("tags") == row["tags"], f"{label}: incorrect identity, order or tags")
+        geom = feature.get("geometry")
+        require(isinstance(geom, dict) and geom.get("type") == kind, f"{label}: expected {kind}")
+        raw = geom.get("coordinates")
+        if kind == "Point":
+            require(position(raw, label) == coords, f"{label}: incorrect point")
+            continue
+        parts = [raw] if kind == "LineString" else raw
+        require(isinstance(parts, list) and len(parts) == len(coords), f"{label}: incorrect part count")
+        for i, (part, wanted) in enumerate(zip(parts, coords)):
+            require(isinstance(part, list) and len(part) >= 2, f"{label}: invalid line {i}")
+            line = [position(p, label) for p in part]
+            require(len(set(line)) >= 2, f"{label}: zero-length line {i}")
+            require(line == wanted, f"{label}: incorrect clipped vertices or direction in part {i}")
 
 
 def main(directory):
     root = Path(directory)
-    with (root / "andorra.jsonl").open(encoding="utf-8") as stream:
-        rows = [json.loads(line) for line in stream]
-    cafes = json.loads((root / "cafes.geojson").read_text(encoding="utf-8"))["features"]
-    expected = [r for r in rows if r["type"] == "node" and r["tags"].get("amenity") == "cafe"]
-    assert [f["properties"]["osm_id"] for f in cafes] == [r["id"] for r in expected]
-    for feature, row in zip(cafes, expected):
-        assert feature["geometry"]["type"] == "Point"
-        assert feature["properties"]["tags"] == row["tags"]
-        assert all(abs(a - b) <= 1e-7 for a, b in
-                   zip(feature["geometry"]["coordinates"], [row["lon"], row["lat"]]))
-    nodes = {r["id"]: (r["lon"], r["lat"]) for r in rows if r["type"] == "node"}
-    roads = json.loads((root / "residential.geojson").read_text(encoding="utf-8"))["features"]
-    expected_roads, degenerate = [], []
-    by_id = {}
-    for row in rows:
-        if row["type"] != "way" or row["tags"].get("highway") != "residential":
+    nodes, cafes, ways, routes = {}, [], [], []
+    for row in records(root / "andorra.jsonl"):
+        tags = row["tags"]
+        require(isinstance(tags, dict) and all(isinstance(v, str) for v in tags.values()), "invalid tags")
+        if row["type"] == "node":
+            point = position([row["lon"], row["lat"]], row["id"])
+            nodes[row["id"]] = point
+            if tags.get("amenity") == "cafe":
+                cafes.append((row, "Point", point))
+        elif row["type"] == "way":
+            if tags.get("highway") == "residential":
+                ways.append(row)
+        elif row["type"] == "relation":
+            if tags.get("type") == "route":
+                routes.append(row)
+        else:
+            raise ValueError("unknown entity type")
+    require(nodes, "empty node baseline")
+    features(root / "cafes.geojson", cafes)
+    roads, degenerate = [], []
+    for way in ways:
+        refs = way["refs"]
+        require(isinstance(refs, list) and all(type(n) is int for n in refs), "invalid way refs")
+        if any(n not in nodes for n in refs):
             continue
-        points = [nodes[node] for node in row["refs"]]
-        segments = [part for a, b in zip(points, points[1:])
-                    if (part := clip_segment(a, b)) is not None]
-        if any(a != b for a, b in segments):
-            expected_roads.append(row["id"])
-            by_id[row["id"]] = row
-        elif segments:
-            degenerate.append(row["id"])
-    assert [f["properties"]["osm_id"] for f in roads] == expected_roads
-    for feature in roads:
-        assert feature["properties"]["tags"] == by_id[feature["properties"]["osm_id"]]["tags"]
-        geometry = feature["geometry"]
-        assert geometry["type"] in ("LineString", "MultiLineString")
-        lines = [geometry["coordinates"]] if geometry["type"] == "LineString" else geometry["coordinates"]
-        for line in lines:
-            assert len(line) >= 2
-            for x, y in line:
-                assert 1.50 - 1e-7 <= x <= 1.54 + 1e-7 and 42.50 - 1e-7 <= y <= 42.52 + 1e-7
-    with (root / "routes.jsonl").open(encoding="utf-8") as stream:
-        routes = [json.loads(line) for line in stream]
-    assert routes == [r for r in rows if r["type"] == "relation" and r["tags"].get("type") == "route"]
+        lines, touches = clipped_lines([nodes[n] for n in refs])
+        if lines:
+            roads.append((way, "LineString" if len(lines) == 1 else "MultiLineString", lines))
+        elif touches:
+            degenerate.append(way["id"])
+    features(root / "residential.geojson", roads)
+    actual = list(records(root / "routes.jsonl"))
+    require(len(actual) == len(routes), "incorrect route count")
+    for row, expected in zip(actual, routes):
+        members = row.get("members")
+        require(isinstance(members, list) and all(isinstance(m, dict) and type(m.get("ref")) is int
+                for m in members) and row == expected, f"incorrect route {expected['id']}")
     print(json.dumps({"cafes": len(cafes), "roads": len(roads), "routes": len(routes),
                       "degenerate_roads_omitted": degenerate, "status": "passed"}))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    try:
+        main(sys.argv[1])
+    except (KeyError, ValueError, OSError, IndexError) as error:
+        sys.exit(f"extract validation failed: {error}")

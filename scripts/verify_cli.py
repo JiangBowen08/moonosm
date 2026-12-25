@@ -27,6 +27,8 @@ def frame(kind, payload):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("This regression suite requires assertions; disable Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--moon", default="moon")
     args = parser.parse_args()
@@ -110,6 +112,36 @@ def main():
             run(f"extract: tag {key} {value}", [tagged, output, "jsonl", "nodes", key, value],
                 0, example="extract")
             assert [json.loads(line)["id"] for line in output.read_bytes().splitlines()] == ids
+        # Mixed node/way/relation fixture. Only the relation has type=route.
+        mixed = work / "mixed.pbf"
+        strings = b"".join(field(1, v) for v in (b"", b"type", b"route", b"stop"))
+        nodes = field(1, bytes.fromhex("08 02 40 00 48 00")) + field(1, bytes.fromhex("08 04 40 00 48 02"))
+        way = field(3, bytes.fromhex("08 03 42 02 02 02"))
+        relation = field(4, bytes.fromhex("08 04 10 01 18 02 40 03 48 02 50 00"))
+        primitive = field(1, strings) + b"".join(field(2, g) for g in (nodes, way, relation))
+        mixed.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6")) + frame("OSMData", primitive))
+        run("extract: usage", [], 2, "all includes relations only for JSONL without bounds", "extract")
+        for fmt in ("jsonl", "geojson"):
+            for bounds in ([], ["-1", "-1", "1", "1"]):
+                includes_relations = fmt == "jsonl" and not bounds
+                for kind, tags in [("all", ["-", "-"]), ("all", ["type", "route"]),
+                                   ("relations", ["type", "route"])]:
+                    label = f"extract: {fmt} {kind} {tags[0]} bounded={bool(bounds)}"
+                    args_tail = [mixed, output, fmt, kind] + tags + bounds
+                    output.write_bytes(sentinel)
+                    if kind == "relations" and not includes_relations:
+                        run(label, args_tail, 2, "unsupported", "extract")
+                        assert output.read_bytes() == sentinel
+                        continue
+                    ids = [1, 2, 3] if tags[0] == "-" else []
+                    if includes_relations:
+                        ids.append(4)
+                    run(label, args_tail, 0, f"selected={len(ids)} ", "extract")
+                    if fmt == "jsonl":
+                        actual = [json.loads(line)["id"] for line in output.read_bytes().splitlines()]
+                    else:
+                        actual = [f["properties"]["osm_id"] for f in json.loads(output.read_bytes())["features"]]
+                    assert actual == ids, (label, actual)
         # Duplicate keys could pass the A filter but parse as B downstream.
         duplicate = work / "duplicate.pbf"
         strings = b"".join(field(1, v) for v in (b"", b"name", b"A", b"B", b"name"))

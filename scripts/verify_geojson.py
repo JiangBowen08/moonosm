@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from verify_extracts import SCALE, clipped_lines
+
 
 def varint(value):
     out = bytearray()
@@ -100,6 +102,8 @@ def fixture():
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("This regression suite requires assertions; disable Python optimization")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--moon', default='moon')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parent.parent)
@@ -134,39 +138,72 @@ def main():
             obj = json.loads(out.read_text(encoding='utf8'),
                              parse_constant=lambda s: (_ for _ in ()).throw(ValueError(s)))
             assert obj['type'] == 'FeatureCollection'
+            assert isinstance(obj['features'], list)
             for feature in obj['features']:
+                assert feature['type'] == 'Feature'
+                props = feature['properties']
+                assert type(props['osm_id']) is int
+                if feature['geometry']['type'] == 'Point':
+                    assert props['osm_type'] == 'node' and props['tags'] == {}
+                else:
+                    assert feature['geometry']['type'] in ('LineString', 'MultiLineString')
+                    assert props['osm_type'] == 'way' and props['tags'] == road_tags
                 geometry = feature['geometry']
                 if geos:
                     geom = shape(geometry)
                     assert geom.is_valid and not geom.is_empty, (name, feature, explain_validity(geom))
+                parts = geometry['coordinates'] if geometry['type'] == 'MultiLineString' else [geometry['coordinates']]
+                assert parts
+                for part in parts:
+                    positions = [part] if geometry['type'] == 'Point' else part
+                    for p in positions:
+                        assert len(p) == 2 and all(type(v) in (int, float) and math.isfinite(v) for v in p)
                 if geometry['type'] != 'Point':
-                    lines = ([geometry['coordinates']] if geometry['type'] == 'LineString'
-                             else geometry['coordinates'])
-                    for line in lines:
+                    for line in parts:
                         assert len(line) >= 2 and len(set(map(tuple, line))) >= 2, (name, feature)
-                        assert all(math.isfinite(c) for p in line for c in p)
             results.append({'case': name, 'features': len(obj['features'])})
             return obj['features']
 
+        road_tags = {'highway': 'residential', 'name': 'road "\u8def"\n'}
         features = export('unbounded-ways', 'ways')
         wanted = {i: points for i, points in expected.items() if len(set(points)) >= 2}
         assert [f['properties']['osm_id'] for f in features] == list(wanted)
         for f in features:
             i = f['properties']['osm_id']
             assert f['geometry']['coordinates'] == [list(p) for p in wanted[i]]
-            assert f['properties']['tags'] == {'highway': 'residential', 'name': 'road "\u8def"\n'}
+            assert f['geometry']['type'] == 'LineString'
             if geos:
                 assert shape(f['geometry']).equals(LineString(wanted[i]))
         all_features = export('unbounded-all', 'all')
         assert sum(f['geometry']['type'] == 'Point' for f in all_features) == node_count
         assert sum(f['geometry']['type'] == 'LineString' for f in all_features) == len(wanted)
+        # All-mode points follow the fixture's insertion order, including the
+        # unreferenced nodes left behind by the repeated-reference case.
+        source_nodes = [list(p) for path in expected.values() for p in path]
+        for i, coords in enumerate(source_nodes, 1):
+            node = all_features[i - 1]
+            assert node['properties']['osm_id'] == i
+            assert node['geometry'] == {'type': 'Point', 'coordinates': coords}
+        assert all_features[node_count:] == features
         # Bounded export errors on missing references by contract, whereas the
         # extract CLI filters incomplete ways before calling that public API.
         for bounds in [(-1, -1, 1, 1), (0, 0, 0, 0), (-1, 0, 1, 0), (-90, -180, 90, 180)]:
             features = export('bounded-' + str(len(results)), 'ways', bounds)
             assert all(f['properties']['osm_id'] != missing_id for f in features)
+            south, west, north, east = bounds
+            grid = ((west * SCALE, east * SCALE), (south * SCALE, north * SCALE))
+            expected_lines = {}
+            for i, path in wanted.items():
+                points = [(round(x * SCALE), round(y * SCALE)) for x, y in path]
+                lines, _ = clipped_lines(points, grid)
+                if lines:
+                    expected_lines[i] = [[[x / SCALE, y / SCALE] for x, y in line] for line in lines]
+            assert [f['properties']['osm_id'] for f in features] == list(expected_lines)
+            for f, lines in zip(features, expected_lines.values()):
+                kind = 'LineString' if len(lines) == 1 else 'MultiLineString'
+                assert f['geometry']['type'] == kind
+                assert f['geometry']['coordinates'] == (lines[0] if len(lines) == 1 else lines)
             if geos:
-                south, west, north, east = bounds
                 # A zero-area rectangle is not a GEOS polygon. Compare to a
                 # line/point for these supported Bounds degeneracies instead.
                 if west == east and south == north:

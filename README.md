@@ -4,13 +4,18 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-`0.1.7` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.8` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.7
+moon add JiangBowen08/moonosm@0.1.8
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.8 修复说明
+
+- 实样本验收按源 Way 逐段计算矩形交集，核对纳度坐标、分段与方向，拒绝空点、零长度线及框内错线。外部解析器对照拒绝非数字坐标。
+- 补全 `extract` 对混合实体的说明和回归测试。公开库接口、正常输出和退出码不变。
 
 ## 0.1.7 修复说明
 
@@ -117,9 +122,16 @@ moon run --target wasm examples/extract -- andorra.osm.pbf residential.geojson g
 moon run --target wasm examples/extract -- andorra.osm.pbf routes.jsonl jsonl relations type route
 ```
 
-入口参数为 `INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]`；仅 `- -` 组合表示不筛标签，单独一个 `-` 按字面匹配（如 `name -`）。先从完整实体集建立节点索引，再独立筛 Way 标签，未带标签的支撑节点不会丢失。带范围的 JSONL 只筛相交实体并保留原引用，不生成自包含子 PBF；GeoJSON 则裁剪坐标。Relation 的范围提取与 GeoJSON 返回明确错误。非法格式、类型和范围返回非零状态。
+入口参数为 `INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]`；仅 `- -` 组合表示不筛标签，单独一个 `-` 按字面匹配（如 `name -`）。先从完整实体集建立节点索引，再独立筛 Way 标签，未带标签的支撑节点不会丢失。带范围的 JSONL 只筛相交实体并保留原引用，不生成自包含子 PBF；GeoJSON 则裁剪坐标。非法格式、类型和范围返回非零状态。
 
-示例报告 `decoded` 和 `selected`，后者是选中的实体数；无范围及有范围导出都不会将仅有一个不同坐标的 Way 生成为 GeoJSON feature（包括不同节点 ID 对应同一坐标的情况）。有效闭合线、含重复顶点但长度非零的线和纳度级短线仍保留；不会按节点 ID、首尾坐标或任意距离阈值删除有效道路。因此验收样本命中 220 条道路，实际输出 219 条线。三场景及独立解析器全字段对照的复现方法见 [验收说明](docs/validation.md)。
+| 类型参数 | 无范围 JSONL | 带范围 JSONL | GeoJSON（有无范围均相同） |
+| --- | --- | --- | --- |
+| `all` | Node、Way、Relation | 仅 Node、Way | 仅 Node、Way |
+| `relations` | Relation | 用法错误，退出码 2 | 用法错误，退出码 2 |
+
+`all` 自动跳过不支持的 Relation。如果标签仅匹配 Relation，带范围 JSONL 会生成空文件，GeoJSON 会生成空的 FeatureCollection，均正常退出。
+
+示例报告 `decoded` 和 `selected`，后者是选中的实体数；无范围及有范围导出都不会将仅有一个不同坐标的 Way 生成为 GeoJSON feature（包括不同节点 ID 对应同一坐标的情况）。有效闭合线、含重复顶点但长度非零的线和纳度级短线仍保留；不会按节点 ID、首尾坐标或任意距离阈值删除有效道路。另一个独立情况是原线有效、裁剪后仅与边界交于一点：相交筛选仍命中，但不生成线。复核样本命中 220 条道路、输出 219 条线，差异正是这种点接触。三场景及独立解析器全字段对照的复现方法见 [验收说明](docs/validation.md)。
 
 ## 检查与构建
 
@@ -150,9 +162,10 @@ moon run examples/decode
 
 ```powershell
 python scripts/verify_cli.py
+python scripts/test_verify_extracts.py
 ```
 
-回归使用手工构造的最小 raw PBF，检查缺参、多参、损坏输入、输出保护及合法节点导出。
+CLI 回归使用合成 raw PBF，检查缺参、多参、损坏输入、输出保护、合法节点导出和混合实体选择。验收脚本回归使用合成 JSONL 与 GeoJSON 的正确样本和单处变异样本。运行 CLI 和 GIS 回归时请勿启用 Python 优化模式。
 
 
 ## GeoJSON 几何有效性回归

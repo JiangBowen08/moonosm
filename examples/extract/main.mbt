@@ -8,6 +8,10 @@ async fn main {
       "usage: moon run --target wasm examples/extract -- INPUT OUTPUT jsonl|geojson all|nodes|ways|relations KEY VALUE [SOUTH WEST NORTH EAST]",
     )
     println("use - - for no tag filter; bounds use WGS84 degrees")
+    println(
+      "all includes relations only for JSONL without bounds; otherwise only nodes and ways are eligible",
+    )
+    println("explicit relations require JSONL without bounds")
     @env.exit(2)
   }
   let format = args[2]
