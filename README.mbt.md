@@ -14,6 +14,7 @@ moon add JiangBowen08/moonosm@0.1.9
 
 ## 0.1.9 修复说明
 
+- 内存解码示例去除标准输出末尾多余的空记录，避免逐行读取 JSONL 时解析失败。
 - 提取校验按首次出现的节点坐标解析道路，仍逐条校验同 ID 的咖啡馆。CLI、GIS 与外部对照脚本加强了重复 JSON 键、数值类型和坐标精度检查。公开库接口和输出格式不变。
 
 ## 0.1.8 修复说明
@@ -79,7 +80,12 @@ MoonBit 宿主程序也可以先将文件内容读入 `Bytes`，然后调用完�
 ```moonbit nocheck
 let limits = @moonosm.Limits::default()
 match @moonosm.decode_file(pbf_bytes, limits) {
-  Ok(document) => println(@moonosm.encode_jsonl(document.entities))
+  Ok(document) => {
+    let rows = @moonosm.encode_jsonl(document.entities)
+    if !rows.is_empty() {
+      println(rows.trim_end(chars="\n"))
+    }
+  }
   Err(problem) => println(problem.message())
 }
 ```

@@ -54,6 +54,13 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parent.parent
     cases = []
+    # The in-memory example is also used as JSONL on stdout. A second
+    # newline after encode_jsonl would create an invalid empty record.
+    demo = subprocess.run([args.moon, "run", "--target", "wasm", "examples/decode"],
+                          cwd=str(root), capture_output=True, timeout=180)
+    assert demo.returncode == 0, demo.stderr
+    assert demo.stdout.splitlines() == [b'{"type":"node","id":1,"lat":0,"lon":0,"tags":{}}'], demo.stdout
+    cases.append({"case": "decode example emits one JSONL record", "exit_code": demo.returncode})
     with tempfile.TemporaryDirectory(prefix="moonosm-cli-") as directory:
         work = Path(directory).resolve()
         output = work / "output.jsonl"

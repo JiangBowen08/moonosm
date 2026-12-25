@@ -10,5 +10,6 @@ fn main {
     Ok(value) => value
     Err(_) => panic()
   }
-  println(@moonosm.encode_jsonl(entities))
+  // encode_jsonl already terminates the final record; println adds one LF.
+  println(@moonosm.encode_jsonl(entities).trim_end(chars="\n"))
 }
