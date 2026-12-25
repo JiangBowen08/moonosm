@@ -49,6 +49,9 @@ jobs:
       - name: Extract validator regression
         if: matrix.target == 'wasm'
         run: python3 scripts/test_verify_extracts.py
+      - name: Reference comparator regression
+        if: matrix.target == 'wasm'
+        run: node scripts/test_compare_reference.cjs
       - name: GeoJSON GIS regression
         if: matrix.target == 'wasm'
         run: |

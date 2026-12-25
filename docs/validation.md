@@ -46,9 +46,11 @@ python scripts/verify_extracts.py DATA
 
 现在 `compare_reference.cjs` 检查坐标是否为数字并将参考值还原到纳度网格对照。`verify_extracts.py` 以全量 JSONL 为基准，按源线段与四条边的有理数交点重建预期，逐点检查位置、顶点顺序、分段和方向，同时检查实体标识、标签和关系成员。两步都要运行，不能用自身导出替代独立解析器。`python scripts/test_verify_extracts.py` 不需要地图或第三方包。`verify_cli.py` 和 `verify_geojson.py` 需要启用 Python 断言，遇到优化模式会明确退出。
 
+单独使用 Node.js 差分时，`tags` 必须是对象。参考解析器以 JavaScript Number 表示 ID，遇到超出安全整数范围的实体 ID、Way 引用或成员引用时，脚本拒绝给出一致结论；这不是 MoonOSM 的 Int64 限制。用 `node scripts/test_compare_reference.cjs` 可在无地图、无 npm 包的环境中运行这些正反例。
+
 ## 生产代码与边界
 
-只统计根目录非 `_test.mbt` / `_wbtest.mbt` 的生产 `.mbt` 物理行；排除示例、生成接口、文档和配置。共 2,027 行：coordinates 55、entities 554、framing 332、geometry 485、jsonl 122、moonosm 218、proto 120、query 141。含正常空行及代码注释，无填充文件。
+只统计根目录非 `_test.mbt` / `_wbtest.mbt` 的生产 `.mbt` 物理行；排除示例、生成接口、文档和配置。0.1.8 共 2,262 行：coordinates 70、entities 631、framing 340、geometry 617、jsonl 122、moonosm 230、proto 120、query 132。2026-11-21 历史记录为 2,027 行：coordinates 55、entities 554、framing 332、geometry 485、jsonl 122、moonosm 218、proto 120、query 141。含正常空行及代码注释，无填充文件。
 
 本次验收不证明全球所有提取工具和格式扩展兼容。当前内存模型不适合直接处理 planet 全量；不支持流式输出、编辑历史、PBF 编码、LZMA/bzip2/LZ4/Zstandard Blob、Relation 面构建、反经线裁剪和路由/瓦片生成。缺失节点不能被推测成完整 Way 几何。公开错误信息保留位置和预算上下文；资源限制与拒绝路径由测试覆盖。
 

@@ -4,6 +4,35 @@ const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 const assert = require("node:assert/strict");
+
+function compareEntity(actual, reference) {
+  const where = `${reference.type}/${reference.id}`;
+  assert.equal(actual.type, reference.type, where);
+  assert(Number.isSafeInteger(reference.id), `${where} unsafe reference ID`);
+  assert.equal(actual.id, reference.id, where);
+  // Object.entries(false), Object.entries(0) and Object.entries([]) are
+  // all empty, but none of those JSON values is an empty tag object.
+  assert(actual.tags !== null && typeof actual.tags === "object" && !Array.isArray(actual.tags),
+    `${where} expected a tag object`);
+  assert.deepEqual(Object.entries(actual.tags), Object.entries(reference.tags), where);
+  if (reference.type === "node") {
+    for (const axis of ["lat", "lon"]) {
+      const value = actual[axis];
+      assert(Number.isFinite(value), `${where} invalid ${axis}`);
+      // The reference computes degrees in floating point. Compare on the
+      // source nanodegree grid, without coercing null/boolean/string to zero.
+      assert.equal(value, Math.round(reference[axis] * 1e9) / 1e9, `${where} ${axis}`);
+    }
+  } else if (reference.type === "way") {
+    assert(reference.refs.every(Number.isSafeInteger), `${where} unsafe way reference`);
+    assert.deepEqual(actual.refs, reference.refs, where);
+  } else {
+    assert.equal(reference.type, "relation", where);
+    assert(reference.members.every(m => Number.isSafeInteger(m.id)), `${where} unsafe member reference`);
+    assert.deepEqual(actual.members, reference.members.map(m => ({type:m.type, ref:m.id, role:m.role})), where);
+  }
+}
+
 async function main() {
   const [directory, input, output] = process.argv.slice(2);
   if (!output) throw new Error("expected PARSER_DIRECTORY INPUT.pbf OUTPUT.jsonl");
@@ -25,27 +54,15 @@ async function main() {
       const next = await records.next();
       assert(!next.done, "MoonOSM output ended early");
       const actual = JSON.parse(next.value);
-      const where = `${reference.type}/${reference.id}`;
-      assert.equal(actual.type, reference.type, where);
-      assert.equal(actual.id, reference.id, where);
-      assert.deepEqual(Object.entries(actual.tags), Object.entries(reference.tags), where);
-      if (reference.type === "node") {
-        for (const axis of ["lat", "lon"]) {
-          const value = actual[axis];
-          assert(Number.isFinite(value), `${where} invalid ${axis}`);
-          // The reference computes degrees in floating point. Compare on the
-          // source nanodegree grid, without coercing null/boolean/string to zero.
-          assert.equal(value, Math.round(reference[axis] * 1e9) / 1e9, `${where} ${axis}`);
-        }
-      } else if (reference.type === "way") {
-        assert.deepEqual(actual.refs, reference.refs, where);
-      } else {
-        assert.deepEqual(actual.members, reference.members.map(m => ({type:m.type, ref:m.id, role:m.role})), where);
-      }
+      compareEntity(actual, reference);
       counts[reference.type]++;
     }
   }
   assert((await records.next()).done, "MoonOSM output has extra records");
   console.log(JSON.stringify({reference:manifest.version, counts, differences:0}));
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+
+module.exports = {compareEntity};
+if (require.main === module) {
+  main().catch(error => { console.error(error); process.exitCode = 1; });
+}
