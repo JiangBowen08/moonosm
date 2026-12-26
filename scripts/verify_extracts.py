@@ -34,8 +34,10 @@ decoder = json.JSONDecoder(parse_float=Decimal, parse_constant=invalid_constant,
 
 
 def records(path):
-    with path.open(encoding="utf-8") as stream:
+    # Preserve terminators: universal newline translation would hide a bare CR.
+    with path.open(encoding="utf-8", newline="") as stream:
         for number, line in enumerate(stream, 1):
+            require(not line.endswith("\r"), f"{path.name}:{number}: bare CR in JSONL")
             row = decoder.decode(line)
             require(isinstance(row, dict) and type(row.get("id")) is int,
                     f"{path.name}:{number}: expected an entity with integer ID")
@@ -94,6 +96,18 @@ def clipped_lines(points, box=BOX):
     return lines, touches
 
 
+def same_tags(actual, expected):
+    # Tag order is preserved by the encoder, unlike ordinary JSON field order.
+    return isinstance(actual, dict) and list(actual.items()) == list(expected.items())
+
+
+def valid_members(members):
+    return isinstance(members, list) and all(
+        isinstance(m, dict) and m.get("type") in ("node", "way", "relation")
+        and type(m.get("ref")) is int and isinstance(m.get("role"), str)
+        for m in members)
+
+
 def features(path, expected):
     obj = decoder.decode(path.read_text(encoding="utf-8"))
     require(isinstance(obj, dict) and obj.get("type") == "FeatureCollection"
@@ -106,7 +120,7 @@ def features(path, expected):
         props = feature.get("properties")
         require(isinstance(props, dict) and type(props.get("osm_id")) is int
                 and props["osm_id"] == row["id"] and props.get("osm_type") == row["type"]
-                and props.get("tags") == row["tags"], f"{label}: incorrect identity, order or tags")
+                and same_tags(props.get("tags"), row["tags"]), f"{label}: incorrect identity, order or tags")
         geom = feature.get("geometry")
         require(isinstance(geom, dict) and geom.get("type") == kind, f"{label}: expected {kind}")
         raw = geom.get("coordinates")
@@ -160,9 +174,9 @@ def main(directory):
     actual = list(records(root / "routes.jsonl"))
     require(len(actual) == len(routes), "incorrect route count")
     for row, expected in zip(actual, routes):
-        members = row.get("members")
-        require(isinstance(members, list) and all(isinstance(m, dict) and type(m.get("ref")) is int
-                for m in members) and row == expected, f"incorrect route {expected['id']}")
+        require(valid_members(expected.get("members")) and valid_members(row.get("members"))
+                and same_tags(row.get("tags"), expected["tags"]) and row == expected,
+                f"incorrect route {expected['id']}")
     print(json.dumps({"cafes": len(cafes), "roads": len(roads), "routes": len(routes),
                       "degenerate_roads_omitted": degenerate, "status": "passed"}))
 

@@ -302,25 +302,44 @@ priv struct ClipRatio {
 }
 
 ///|
-// Interpret a grid edge exactly as Coordinate::latitude/longitude does. For
-// a genuine fractional edge retain the supplied Double's binary fraction;
-// rounding it to a grid line before clipping could select a disjoint way.
+// Boundaries use the shortest round-tripping decimal, just like displayed
+// coordinates. Treating a half-grid edge as its binary approximation can
+// turn a corner touch into a miss or a line on a nearly vertical segment.
 fn edge_nanodegrees(degrees : Double) -> ClipRatio {
   let nearest = (degrees * 1000000000.0).round().to_int64()
   if nearest.to_double() / 1000000000.0 == degrees {
     return { num: BigInt::from_int64(nearest), den: 1N, }
   }
-  // Bounds::valid restricts the magnitude to 180, so the exponent always
-  // leaves a denominator. Subnormal doubles have no implicit leading bit.
-  let bits = degrees.abs().reinterpret_as_int64()
-  let exponent = (bits >> 52).to_int()
-  let mantissa = (bits & 0xfffffffffffffL) +
-    (if exponent == 0 { 0L } else { 1L << 52 })
-  let scale = if degrees < 0.0 { -1000000000N } else { 1000000000N }
-  {
-    num: BigInt::from_int64(mantissa) * scale,
-    den: 1N << (1075 - exponent.max(1)),
+  // Bounds::valid guarantees a finite magnitude <= 180. The significand
+  // fits in Int64; very small degrees can need a much larger denominator.
+  let mut digits = 0L
+  let mut fractional = false
+  let mut places = 0
+  let mut in_exponent = false
+  let mut sign = 1
+  let mut exponent = 0
+  for c in degrees.abs().to_string() {
+    match c {
+      '.' => fractional = true
+      'e' | 'E' => in_exponent = true
+      '-' => sign = -1
+      '+' => ()
+      _ => {
+        let digit = c.to_int() - '0'.to_int()
+        if in_exponent {
+          exponent = exponent * 10 + digit
+        } else {
+          digits = digits * 10L + digit.to_int64()
+          if fractional {
+            places += 1
+          }
+        }
+      }
+    }
   }
+  let num = BigInt::from_int64(if degrees < 0.0 { -digits } else { digits })
+  let power = places - sign * exponent - 9
+  { num, den: BigInt::pow(10N, BigInt::from_int(power)), }
 }
 
 ///|

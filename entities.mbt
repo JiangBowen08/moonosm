@@ -34,7 +34,7 @@ fn decode_block_after(
     if field_tag == proto_tag(1, 2) {
       match
         read_string_table(
-          reader.read_bytes(),
+          reader.read_view(),
           strings,
           limits.max_string_bytes,
           string_bytes_used,
@@ -90,7 +90,7 @@ fn decode_block_after(
 
 ///|
 fn read_string_table(
-  data : Bytes,
+  data : BytesView,
   strings : Array[String],
   max_bytes : Int32,
   already_used : Int32,
@@ -100,12 +100,12 @@ fn read_string_table(
   while !reader.at_end() {
     let field_tag = reader.read_tag()
     if field_tag == proto_tag(1, 2) {
-      let bytes = reader.read_bytes()
+      let bytes = reader.read_view()
       total_bytes += bytes.length()
       if total_bytes > max_bytes {
         return Err(LimitExceeded(limit="string bytes", value=total_bytes))
       }
-      let text = @utf8.decode(bytes[:]) catch {
+      let text = @utf8.decode(bytes) catch {
         _ => return Err(InvalidPrimitive(reason="invalid UTF-8 in StringTable"))
       }
       strings.push(text)

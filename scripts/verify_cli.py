@@ -10,13 +10,14 @@ import os
 import struct
 import subprocess
 import tempfile
+import zlib
 from decimal import Decimal
 from pathlib import Path
 
 if __package__:
-    from .verify_extracts import features, position, records, require
+    from .verify_extracts import features, position, records, require, same_tags
 else:
-    from verify_extracts import features, position, records, require
+    from verify_extracts import features, position, records, require, same_tags
 
 
 def check_rows(path, expected):
@@ -30,7 +31,8 @@ def check_rows(path, expected):
             require(all(type(n) is int for n in row["refs"]), "invalid reference")
         elif row["type"] == "relation":
             require(all(type(m["ref"]) is int for m in row["members"]), "invalid member")
-    require(actual == expected, f"unexpected records in {path.name}: {actual}")
+    require(actual == expected and all(same_tags(a["tags"], e["tags"]) for a, e in zip(actual, expected)),
+            f"unexpected records in {path.name}: {actual}")
 
 
 def field(number, value):
@@ -40,7 +42,10 @@ def field(number, value):
 
 
 def frame(kind, payload):
-    blob = field(1, payload)
+    return blob_frame(kind, field(1, payload))
+
+
+def blob_frame(kind, blob):
     assert len(blob) < 128
     header = field(1, kind.encode("ascii")) + b"\x18" + bytes([len(blob)])
     return struct.pack(">I", len(header)) + header + blob
@@ -99,8 +104,18 @@ def main():
         first = {"type": "node", "id": 1, "lat": 0, "lon": 0, "tags": {}}
         check_rows(output, [first])
         original = valid.read_bytes()
+        # A checksum failure in a later frame must not point back to byte zero.
+        damaged = bytearray(zlib.compress(primitive))
+        damaged[-1] ^= 1
+        broken = work / "late-corruption.pbf"
+        broken.write_bytes(original + blob_frame("OSMData", bytes([16, len(primitive)]) + field(3, damaged)))
         for example in ("decode_file", "extract"):
             tail = ["jsonl", "all", "-", "-"] if example == "extract" else []
+            output.write_bytes(sentinel)
+            run(f"{example}: locate late corruption", [broken, output] + tail, 1,
+                f"invalid payload at byte {len(original)}: invalid zlib Blob data (OSMData frame)", example)
+            assert output.read_bytes() == sentinel
+            assert not (work / (output.name + ".moonosm.tmp")).exists()
             for label, dest in [("same", valid), ("alias", str(work) + "/./" + valid.name)]:
                 run(f"{example}: {label} input", [valid, dest] + tail, 2,
                     "different files", example)
@@ -178,6 +193,20 @@ def main():
                         check_rows(output, [mixed_rows[i] for i in ids])
                     else:
                         features(output, [(mixed_rows[i], *shapes[i]) for i in ids])
+        # Granularity 1; from (128,40) to (128.000000001,41). Both
+        # rectangles touch only the midpoint, on a half-nanodegree edge.
+        corner = work / "corner.pbf"
+        primitive = bytes.fromhex("0a020a0012240a1008024080c0fc82aa02488080a8d6b907"
+                                  "0a1008044080e8d2bcb102488280a8d6b90712081a06080342020202880101")
+        corner.write_bytes(frame("OSMHeader", field(4, b"OsmSchema-V0.6")) + frame("OSMData", primitive))
+        for fmt, bounds in [("jsonl", "40.5 128 41 128.0000000005"),
+                            ("geojson", "40 128.0000000005 40.5 129")]:
+            run(f"extract: decimal corner {fmt}", [corner, output, fmt, "ways", "-", "-"] + bounds.split(),
+                0, "selected=1 ", "extract")
+            if fmt == "jsonl":
+                check_rows(output, [mixed_rows[3]])
+            else:
+                features(output, [])
         # Duplicate keys could pass the A filter but parse as B downstream.
         duplicate = work / "duplicate.pbf"
         strings = b"".join(field(1, v) for v in (b"", b"name", b"A", b"B", b"name"))

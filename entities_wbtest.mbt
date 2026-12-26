@@ -12,11 +12,19 @@ test "StringTable errors and byte budgets are propagated" {
 ///|
 test "PrimitiveBlock string budget spans merged StringTable fields" {
   let limits = Limits::{ ..Limits::default(), max_string_bytes: 3, }
+  let first = b"\x0a\x06\x0a\x00\x0a\x02ab"
+  let block = first + b"\x0a\x04\x0a\x02cd"
   assert_true(
-    decode_primitive_block(
-      b"\x0a\x06\x0a\x00\x0a\x02ab\x0a\x04\x0a\x02cd", limits,
-    )
-    is Err(_),
+    decode_primitive_block(block, limits)
+    is Err(LimitExceeded(limit="string bytes", value=4)),
+  )
+  assert_true(
+    decode_primitive_block(block, { ..limits, max_string_bytes: 4, }) is Ok(_),
+  )
+  // Check the cumulative byte budget before trying to decode invalid UTF-8.
+  assert_true(
+    decode_primitive_block(first + b"\x0a\x04\x0a\x02c\xff", limits)
+    is Err(LimitExceeded(limit="string bytes", value=4)),
   )
 }
 
@@ -230,5 +238,20 @@ test "dense tag uniqueness resets at each node, not at fragment boundaries" {
   assert_eq(
     decode_primitive_group(separate, table, 100, 0L, 0L, 2).unwrap().length(),
     2,
+  )
+}
+
+///|
+test "StringTable views borrow the block and respect nested field bounds" {
+  let block = b"\x0a\x05\x0a\x00\x0a\x02x\x10\x01"
+  let reader = ProtoReader::new(block)
+  assert_eq(reader.read_tag(), proto_tag(1, 2))
+  let table = reader.read_view()
+  assert_true(physical_equal(table.data(), block))
+  assert_eq(reader.read_tag(), proto_tag(2, 0))
+  // The missing byte must not be borrowed from the next block field.
+  assert_true(
+    decode_primitive_block(block, Limits::default())
+    is Err(InvalidPrimitive(reason="malformed StringTable")),
   )
 }

@@ -1,13 +1,13 @@
 ///|
 /// A bounds-checked protobuf wire reader for OSM's length-delimited messages.
 priv struct ProtoReader {
-  bytes : Bytes
+  bytes : BytesView
   mut pos : Int32
   mut failed : Bool
 }
 
 ///|
-fn ProtoReader::new(bytes : Bytes) -> ProtoReader {
+fn ProtoReader::new(bytes : BytesView) -> ProtoReader {
   { bytes, pos: 0, failed: false, }
 }
 
@@ -65,21 +65,25 @@ fn ProtoReader::read_length(self : ProtoReader) -> Int32 {
 }
 
 ///|
-fn ProtoReader::read_bytes(self : ProtoReader) -> Bytes {
+fn ProtoReader::read_view(self : ProtoReader) -> BytesView {
   let length = self.read_length()
   if self.failed {
-    b""
+    self.bytes[0:0]
   } else {
     let start = self.pos
     self.pos += length
-    self.bytes[start:self.pos].to_owned()
+    self.bytes[start:self.pos]
   }
 }
 
 ///|
+fn ProtoReader::read_bytes(self : ProtoReader) -> Bytes {
+  self.read_view().to_owned()
+}
+
+///|
 fn ProtoReader::read_string(self : ProtoReader) -> String {
-  let bytes = self.read_bytes()
-  @utf8.decode(bytes[:]) catch {
+  @utf8.decode(self.read_view()) catch {
     _ => {
       self.failed = true
       ""

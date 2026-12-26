@@ -66,6 +66,44 @@ test "decodes a header block and rejects unknown required features" {
 }
 
 ///|
+test "header strings share a byte budget before decoding, separate from data" {
+  let header = b"\x22\x0aDenseNodes\x2a\x02\xc3\xa9\x82\x01\x01x\x82\x01\x01y\x8a\x01\x01z"
+  let file : Array[Byte] = []
+  push_frame(file, "OSMHeader", make_zlib_blob(header, header.length()))
+  push_frame(file, "OSMData", b"\x0a\x07\x0a\x05\x0a\x00\x0a\x01a")
+  let bytes = Bytes::from_array(file)
+  let limits = @moonosm.Limits::{
+    ..@moonosm.Limits::default(),
+    max_string_bytes: 15,
+  }
+  let doc = @moonosm.decode_file(bytes, limits).unwrap()
+  assert_eq(doc.header.writing_program, "y")
+  assert_eq(doc.header.source, "z")
+  assert_eq(doc.header.optional_features[0], "é")
+  for (budget, used) in [(0, 10), (11, 12), (12, 13), (13, 14), (14, 15)] {
+    let result = @moonosm.decode_file(bytes, {
+      ..limits,
+      max_string_bytes: budget,
+    })
+    assert_true(
+      result is Err(@moonosm.LimitExceeded(limit="string bytes", value~)) &&
+      value == used,
+    )
+  }
+  let invalid : Array[Byte] = []
+  push_frame(invalid, "OSMHeader", b"\x0a\x04\x8a\x01\x01\xff")
+  let bytes = Bytes::from_array(invalid)
+  assert_true(
+    @moonosm.decode_file(bytes, { ..limits, max_string_bytes: 0, })
+    is Err(@moonosm.LimitExceeded(limit="string bytes", value=1)),
+  )
+  assert_true(
+    @moonosm.decode_file(bytes, limits)
+    is Err(@moonosm.InvalidPayload(offset=0, ..)),
+  )
+}
+
+///|
 test "rejects truncated protobuf length and malformed varint" {
   assert_true(
     @moonosm.decode_header(Bytes::from_array([b'\x22', b'\x04', b'X']))
@@ -119,6 +157,80 @@ test "decodes a framed PBF file with a zlib OSMData block" {
   ).unwrap()
   assert_eq(document.entities.length(), 1)
   assert_eq(document.entities[0].id(), 1L)
+}
+
+///|
+test "file errors locate the damaged frame, not the start of the file" {
+  let limits = @moonosm.Limits::default()
+  let block = b"\x0a\x02\x0a\x00\x12\x08\x0a\x06\x08\x02\x40\x00\x48\x00"
+  let good = make_zlib_blob(block, block.length())
+  let damaged = good.to_array()
+  let last = damaged.length() - 1
+  damaged[last] = (damaged[last].to_int() ^ 1).to_byte()
+  let bad = Bytes::from_array(damaged)
+  assert_true(
+    @moonosm.decode_raw_blob(bad, limits)
+    is Err(@moonosm.InvalidPayload(offset=0, reason="invalid zlib Blob data")),
+  )
+  let file : Array[Byte] = []
+  push_frame(file, "OSMHeader", b"\x0a\x00")
+  for _ in 0..<3 {
+    let start = file.length()
+    let broken = file.copy()
+    push_frame(broken, "OSMData", bad)
+    match @moonosm.decode_file(Bytes::from_array(broken), limits) {
+      Err(@moonosm.InvalidPayload(offset~, reason~)) => {
+        assert_eq(offset, start)
+        assert_eq(reason, "invalid zlib Blob data (OSMData frame)")
+      }
+      _ => fail("expected a damaged zlib frame")
+    }
+    push_frame(file, "OSMData", good)
+  }
+  let decoded = @moonosm.decode_file(Bytes::from_array(file), limits).unwrap()
+  assert_eq(decoded.entities.length(), 3)
+}
+
+///|
+test "file errors distinguish frame offsets from local reader positions" {
+  let limits = @moonosm.Limits::default()
+  let malformed = b"\x0a\x03x"
+  assert_true(
+    @moonosm.decode_raw_blob(malformed, limits)
+    is Err(@moonosm.InvalidPayload(offset=2, reason="invalid Blob")),
+  )
+  let file : Array[Byte] = []
+  push_frame(file, "OSMHeader", b"\x0a\x00")
+  let start = file.length()
+  let invalid = file.copy()
+  push_frame(invalid, "OSMData", b"\x0a\x01\x00")
+  match @moonosm.decode_file(Bytes::from_array(invalid), limits) {
+    Err(@moonosm.InvalidPrimitive(reason~)) =>
+      assert_eq(
+        reason,
+        "invalid PrimitiveBlock metadata (OSMData frame at byte \{start})",
+      )
+    _ => fail("expected invalid PrimitiveBlock metadata")
+  }
+  push_frame(file, "OSMData", malformed)
+  match @moonosm.decode_file(Bytes::from_array(file), limits) {
+    Err(@moonosm.InvalidPayload(offset~, reason~)) => {
+      assert_eq(offset, start)
+      assert_eq(reason, "invalid Blob (OSMData frame, Blob offset 2)")
+    }
+    _ => fail("expected a malformed Blob")
+  }
+  let header : Array[Byte] = []
+  push_frame(header, "OSMHeader", b"\x0a\x03\x22\x03x")
+  assert_true(
+    @moonosm.decode_file(Bytes::from_array(header), limits)
+    is Err(
+      @moonosm.InvalidPayload(
+        offset=0,
+        reason="invalid HeaderBlock (OSMHeader frame, HeaderBlock offset 2)",
+      ),
+    ),
+  )
 }
 
 ///|

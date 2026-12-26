@@ -112,23 +112,47 @@ pub fn read_blocks(
 ///|
 /// Read one valid OSM header block and preserve its feature declarations.
 pub fn decode_header(data : Bytes) -> Result[HeaderInfo, OsmError] {
+  decode_header_with_budget(data, Limits::default().max_string_bytes)
+}
+
+///|
+fn decode_header_with_budget(
+  data : Bytes,
+  max_string_bytes : Int32,
+) -> Result[HeaderInfo, OsmError] {
+  if data.length() > MAX_RAW_SIZE {
+    return Err(LimitExceeded(limit="raw bytes", value=data.length()))
+  }
   let reader = ProtoReader::new(data)
   let required : Array[String] = []
   let optional : Array[String] = []
   let mut program = ""
   let mut source = ""
+  let mut used = 0
   while !reader.at_end() {
     let tag = reader.read_tag()
-    if tag == proto_tag(4, 2) {
-      required.push(reader.read_string())
-    } else if tag == proto_tag(5, 2) {
-      optional.push(reader.read_string())
-    } else if tag == proto_tag(16, 2) {
-      program = reader.read_string()
-    } else if tag == proto_tag(17, 2) {
-      source = reader.read_string()
-    } else {
+    let field = tag >> 3
+    if (tag & 7) != 2 || !(field is (4 | 5 | 16 | 17)) {
       reader.skip(tag & 7)
+      continue
+    }
+    // Repeated scalars replace the value, not the cost of decoding it.
+    let bytes = reader.read_view()
+    used += bytes.length()
+    if used > max_string_bytes {
+      return Err(LimitExceeded(limit="string bytes", value=used))
+    }
+    let text = @utf8.decode(bytes) catch {
+      _ =>
+        return Err(
+          InvalidPayload(offset=reader.pos, reason="invalid HeaderBlock"),
+        )
+    }
+    match field {
+      4 => required.push(text)
+      5 => optional.push(text)
+      16 => program = text
+      _ => source = text
     }
   }
   if reader.failed {
@@ -176,8 +200,8 @@ pub fn decode_raw_blob(
     return Err(BlobTooLarge(size=data.length()))
   }
   let raw_ceiling = limits.raw_ceiling()
-  let mut raw : Bytes? = None
-  let mut zlib_data : Bytes? = None
+  let mut raw : BytesView? = None
+  let mut zlib_data : BytesView? = None
   let mut expected_size = -1L
   let mut has_expected_size = false
   let mut compression = ""
@@ -186,11 +210,9 @@ pub fn decode_raw_blob(
     let tag = reader.read_tag()
     if tag == proto_tag(1, 2) {
       data_fields += 1
-      raw = Some(reader.read_bytes())
+      raw = Some(reader.read_view())
     } else if tag == proto_tag(2, 0) {
-      if has_expected_size {
-        reader.failed = true
-      }
+      // raw_size is a scalar: validate every occurrence, use the last one.
       expected_size = reader.read_varint()
       if expected_size < 0L || expected_size > 0x7fffffffL {
         return Err(
@@ -204,7 +226,7 @@ pub fn decode_raw_blob(
     } else if tag == proto_tag(3, 2) {
       data_fields += 1
       compression = "zlib"
-      zlib_data = Some(reader.read_bytes())
+      zlib_data = Some(reader.read_view())
     } else if tag == proto_tag(4, 2) {
       data_fields += 1
       compression = "lzma"
@@ -248,7 +270,7 @@ pub fn decode_raw_blob(
             ),
           )
         } else {
-          Ok(bytes)
+          Ok(bytes.to_owned())
         }
       None =>
         match zlib_data {
@@ -290,7 +312,32 @@ pub fn decode_raw_blob(
 }
 
 ///|
+// A reader cursor is relative to the encoded Blob or to its decoded contents.
+// Neither can be added to the frame prefix to obtain a file byte position.
+fn FramedBlock::file_error(
+  self : FramedBlock,
+  problem : OsmError,
+  layer : String,
+) -> OsmError {
+  match problem {
+    InvalidPayload(offset~, reason~) => {
+      let detail = if offset == 0 { "" } else { ", \{layer} offset \{offset}" }
+      InvalidPayload(
+        offset=self.offset,
+        reason="\{reason} (\{self.kind} frame\{detail})",
+      )
+    }
+    InvalidPrimitive(reason~) =>
+      InvalidPrimitive(
+        reason="\{reason} (\{self.kind} frame at byte \{self.offset})",
+      )
+    _ => problem
+  }
+}
+
+///|
 /// Decode a complete PBF file containing raw or zlib-compressed OSM blobs.
+/// InvalidPayload offsets identify the frame prefix, not a corrupt zlib byte.
 pub fn decode_file(
   data : Bytes,
   limits : Limits,
@@ -304,15 +351,15 @@ pub fn decode_file(
   }
   let header = match decode_raw_blob(blocks[0].payload, limits) {
     Ok(raw) =>
-      match decode_header(raw) {
+      match decode_header_with_budget(raw, limits.max_string_bytes) {
         Ok(value) => value
-        Err(problem) => return Err(problem)
+        Err(problem) => return Err(blocks[0].file_error(problem, "HeaderBlock"))
       }
-    Err(problem) => return Err(problem)
+    Err(problem) => return Err(blocks[0].file_error(problem, "Blob"))
   }
   match validate_required_features(header) {
     Ok(_) => ()
-    Err(problem) => return Err(problem)
+    Err(problem) => return Err(blocks[0].file_error(problem, "HeaderBlock"))
   }
   let entities : Array[Entity] = []
   for index in 1..<blocks.length() {
@@ -325,11 +372,11 @@ pub fn decode_file(
     if block.kind == "OSMData" {
       let raw = match decode_raw_blob(block.payload, limits) {
         Ok(value) => value
-        Err(problem) => return Err(problem)
+        Err(problem) => return Err(block.file_error(problem, "Blob"))
       }
       let decoded = match decode_block_after(raw, limits, entities.length()) {
         Ok(value) => value
-        Err(problem) => return Err(problem)
+        Err(problem) => return Err(block.file_error(problem, "PrimitiveBlock"))
       }
       for entity in decoded {
         entities.push(entity)

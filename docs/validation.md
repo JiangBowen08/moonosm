@@ -46,7 +46,11 @@ python scripts/verify_extracts.py DATA
 
 现在 `compare_reference.cjs` 检查坐标是否为数字并将参考值还原到纳度网格对照。`verify_extracts.py` 以全量 JSONL 为基准，按源线段与四条边的有理数交点重建预期，逐点检查位置、顶点顺序、分段和方向，同时检查实体标识、标签和关系成员。两步都要运行，不能用自身导出替代独立解析器。`python scripts/test_verify_extracts.py` 不需要地图或第三方包。`verify_cli.py` 和 `verify_geojson.py` 需要启用 Python 断言，遇到优化模式会明确退出。
 
-单独使用 Node.js 差分时，`tags` 必须是对象。参考解析器以 JavaScript Number 表示 ID，遇到超出安全整数范围的实体 ID、Way 引用或成员引用时，脚本拒绝给出一致结论；这不是 MoonOSM 的 Int64 限制。用 `node scripts/test_compare_reference.cjs` 可在无地图、无 npm 包的环境中运行这些正反例。
+Node.js 差分脚本严格按 UTF-8 读取 JSONL，拒绝非法字节和文件末尾截断的字符，允许合法编码的 `�`。`tags` 必须是对象。脚本从固定版本参考解析器的 `PrimitiveBlock` 读取原始标签键顺序，与 JSONL 中的键出现顺序对照，避免 JavaScript 对象枚举把 `"2"`、`"1"` 这样的键自动排序后漏报差异。
+
+外部对照只用于参考器能可靠解析的 zlib 文件，不代替 PBF 合法性检查。普通 Node、非 packed 实体列、重复的 StringTable 或 DenseNodes 子消息、负数 Way/Relation ID 以及参考器无法精确表示的差分编码均会令对照退出非零，不算零差异。对照脚本只在解压块的私有副本上将不参与 JSONL 对照的 Info、DenseInfo、ChangeSet、时间粒度与已单独读取的坐标偏移标为未知字段，保留线类型、长度和实体列，避免参考器误读后续标签或实体组。另从原始编码统计实体组数和实体数，若与参考器解码结果不符则拒绝给出一致结论。带坐标偏移的块用参考器读出的差分列和原始有符号偏移在整数纳度上运算，避免浮点抵消。
+
+参考解析器以 JavaScript Number 表示 ID，遇到超出安全整数范围的实体 ID、Way 引用或成员引用时，脚本拒绝给出一致结论；这不是 MoonOSM 的 Int64 限制。用 `node scripts/test_compare_reference.cjs` 可在无地图、无 npm 包的环境中运行这些正反例。
 
 ## 生产代码与边界
 

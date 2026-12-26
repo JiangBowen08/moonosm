@@ -4,13 +4,19 @@ MoonOSM 是 MoonBit 编写的 OpenStreetMap Protocolbuffer Binary Format（OSM P
 
 ## 环境与安装
 
-`0.1.9` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
+`0.1.10` 的 CI 固定并校验 `moonc v1.0.0-rc3+59b6157b9`、`moon` / `moonrun 0.1.20261218`。zlib 解码依赖工具链中的实验性 `moonbitlang/core/compress/zlib` API。在新的 MoonBit 模块中安装精确版本：
 
 ```powershell
-moon add JiangBowen08/moonosm@0.1.9
+moon add JiangBowen08/moonosm@0.1.10
 ```
 
 在消费包的 `moon.pkg` 中加入 `import { "JiangBowen08/moonosm" }`，以 `@moonosm` 调用公开 API。核心库支持 wasm、wasm-gc、js、native；依赖异步文件系统的两个文件示例只支持 wasm。
+
+## 0.1.10 修复说明
+
+- 修正非整纳度矩形边界上的相交判断和裁剪结果，避免把角点接触误判为线段或漏掉交点。
+- 解码时先检查字符串字节预算，再解码文本；文件错误定位到出错帧。重复的 `raw_size` 逐个校验，以最后一个有效值为准。
+- 加强 PBF 参考比对和提取校验，覆盖标签顺序、大整数、元数据和异常输入。公开 API 签名不变。
 
 ## 0.1.9 修复说明
 
@@ -47,7 +53,9 @@ moon add JiangBowen08/moonosm@0.1.9
 - 解码 PBF 文件帧、BlobHeader、OSMHeader 和 PrimitiveBlock；接受 raw 与 zlib Blob。
 - 解码普通节点、DenseNodes、Way、Relation、坐标、标签、Way 引用与 Relation 成员。
 - 对 header、Blob、解压后字节、字符串及实体数量设置可配置上限；检查截断、非法 varint、无效 UTF-8、互斥 Blob 字段冲突、zlib 校验和及声明长度。
+- `max_string_bytes` 分块累计 UTF-8 字节：HeaderBlock 的特性名、程序名和来源共用一份预算，每个 PrimitiveBlock 的字符串表分别计数。重复字段也计入。`decode_header` 单独调用时使用默认 1 MiB；帧类型所在的 BlobHeader 受 `max_header_bytes` 限制。
 - 拒绝不支持的 required feature；对 LZMA、bzip2、LZ4、Zstandard 压缩返回明确错误。
+- `decode_file` 的 `InvalidPayload.offset` 指向出错帧在文件中的起点，不代表 zlib 流中损坏字节的确切位置。单独调用 `decode_raw_blob` 或 `decode_header` 时，偏移仍相对于传入的字节序列。
 - 依据实体类型、精确标签、节点范围或 Way 线段与范围的相交关系筛选；提供筛选统计与节点 ID 索引。
 - 通过 `bounds_of_entities` 汇总节点与完整 Way 的数据集范围；遇到缺失节点引用时报错，不推测关系几何。
 - 通过 `clip_way_geometry` 将完整 Way 裁剪为矩形范围内的连续线段；相离的片段分别返回，不把范围外坐标留在裁剪结果中。
@@ -92,7 +100,7 @@ match @moonosm.decode_file(pbf_bytes, limits) {
 
 调用者可用 `NodeIndex::from_entities` 和 `select_entities_with_geometry` 执行含 Way 线段的范围筛选；对选中的完整 Way 调用 `resolve_way_geometry`、`clip_way_geometry` 获得边界内的连续线段，再将其交给目标格式序列化。`bounds_of_entities` 汇总输入节点和 Way 的经纬度范围；关系成员不会被当作已解析几何，Way 引用缺失节点时返回错误。范围无效或 Way 引用节点缺失时，裁剪 API 返回错误；无效范围也会使筛选返回空结果。完整文件解码库支持 wasm、wasm-gc、js、native；文件 I/O 示例限定 wasm。端到端测试构造 OSMHeader 与 zlib OSMData 帧，验证文件解码、实体输出及损坏压缩流拒绝路径，并测试线段裁剪的边界结果。
 
-`summarize_selection` 的 `output` 须传同一输入和查询的完整筛选结果，不能传已分页或导出后剩余的要素。普通筛选只检查节点位置；几何筛选还会将不相交和缺少引用的 Way 计入范围排除数。裁剪先按原矩形计算交点，再将坐标量化到框内最近的整数纳度。若某轴无可表示位置或结果退化成点，则不输出线，真实相交仍可命中筛选。
+`summarize_selection` 的 `output` 须传同一输入和查询的完整筛选结果，不能传已分页或导出后剩余的要素。普通筛选只检查节点位置；几何筛选还会将不相交和缺少引用的 Way 计入范围排除数。范围按 `Double` 读入，非整纳度边界用能还原该值的最短十进制表示计算；超出 `Double` 可区分精度的输入不保证保留差别。裁剪先按原矩形计算交点，再将坐标量化到框内最近的整数纳度。若某轴无可表示位置或结果退化成点，则不输出线，真实相交仍可命中筛选。
 
 要直接生成限定范围的 GeoJSON，可传入原实体、同一实体集构建的节点索引和经纬度边界：
 

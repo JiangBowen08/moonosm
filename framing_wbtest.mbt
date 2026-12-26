@@ -85,3 +85,66 @@ test "BlobHeader length is unsigned, including the high bit" {
     ),
   )
 }
+
+///|
+test "last raw_size wins for raw and zlib, but each value must fit int32" {
+  let limits = Limits::{ ..Limits::default(), max_raw_bytes: 3, }
+  let raw = b"\x0a\x03abc"
+  let compressed = @zlib.compress(b"abc")
+  let zlib = b"\x1a" +
+    Bytes::from_array([compressed.length().to_byte()]) +
+    compressed
+  let size = b"\x10\x03"
+  for data in [raw, zlib] {
+    // An overwritten size may exceed the budget, but not the scalar range.
+    assert_eq(
+      decode_raw_blob(b"\x10\x04" + data + size, limits).unwrap(),
+      b"abc",
+    )
+    for
+      invalid in [
+        b"\x10\x80\x80\x80\x80\x08", b"\x10\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01",
+      ] {
+      assert_true(
+        decode_raw_blob(invalid + data + size, limits)
+        is Err(
+          InvalidPayload(reason="raw_size outside nonnegative int32 range", ..),
+        ),
+      )
+    }
+    assert_true(
+      decode_raw_blob(size + data + size + data, limits)
+      is Err(
+        InvalidPayload(reason="Blob must contain exactly one data field", ..),
+      ),
+    )
+  }
+  assert_true(
+    decode_raw_blob(size + raw + b"\x10\x02", limits)
+    is Err(InvalidPayload(reason="raw_size does not match raw payload", ..)),
+  )
+  assert_true(
+    decode_raw_blob(size + zlib + b"\x10\x02", limits)
+    is Err(
+      InvalidPayload(reason="raw_size does not match decompressed payload", ..),
+    ),
+  )
+  assert_true(
+    decode_raw_blob(size + zlib + b"\x10\x04", limits)
+    is Err(LimitExceeded(limit="raw bytes", value=4)),
+  )
+}
+
+///|
+test "raw byte budget applies to the actual payload after wire validation" {
+  let limits = Limits::{ ..Limits::default(), max_raw_bytes: 2, }
+  assert_eq(decode_raw_blob(b"\x0a\x02ab", limits).unwrap(), b"ab")
+  assert_true(
+    decode_raw_blob(b"\x0a\x03abc\x10\x02", limits)
+    is Err(LimitExceeded(limit="raw bytes", value=3)),
+  )
+  assert_true(
+    decode_raw_blob(b"\x0a\x03ab", limits)
+    is Err(InvalidPayload(offset=2, reason="invalid Blob")),
+  )
+}

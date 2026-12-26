@@ -8,14 +8,14 @@ from pathlib import Path
 
 if __package__:
     from .verify_cli import check_rows
-    from .verify_extracts import decoder, position
+    from .verify_extracts import decoder, position, records
 else:
     from verify_cli import check_rows
-    from verify_extracts import decoder, position
+    from verify_extracts import decoder, position, records
 
 
 CHECKER = Path(__file__).with_name("verify_extracts.py")
-CAFE, ROAD = {"amenity": "cafe"}, {"highway": "residential"}
+CAFE, ROAD = {"amenity": "cafe", "name": "A"}, {"highway": "residential", "name": "B"}
 A, B = [1.51, 42.51], [1.53, 42.51]
 WEST, EAST = [1.50, 42.51], [1.54, 42.51]
 
@@ -32,7 +32,7 @@ class ExtractChecks(unittest.TestCase):
         self.root = Path(temp.name)
         self.points = {"type": "FeatureCollection", "features": [feature("node", 1, CAFE, "Point", A)]}
         self.roads = {"type": "FeatureCollection", "features": []}
-        self.routes = [{"type": "relation", "id": 1, "tags": {"type": "route"},
+        self.routes = [{"type": "relation", "id": 1, "tags": {"type": "route", "2": "b", "1": "a"},
                         "members": [{"type": "way", "ref": 1, "role": "forward"}]}]
         positions = [A, B, [1.49, 42.51], [1.55, 42.51], EAST, [1.510000001, 42.51]]
         self.rows = [{"type": "node", "id": i, "lon": x, "lat": y, "tags": CAFE if i == 1 else {}}
@@ -71,22 +71,52 @@ class ExtractChecks(unittest.TestCase):
     def test_cli_records(self):
         path = self.root / "records.jsonl"
         rows = [dict(self.rows[0], lon=0, lat=0, tags={"name": "a\u2028b"}),
-                {"type": "way", "id": 1, "refs": [1, 2]}, self.routes[0]]
+                {"type": "way", "id": 1, "refs": [1, 2], "tags": {}}, self.routes[0]]
         text = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
         path.write_text(text, encoding="utf8")
         check_rows(path, rows)
         for src, bad in [('"id": 1', '"id": true'), ('"id": 1', '"id": 1.0'),
                          ('"lon": 0', '"lon": false'), ('[1, 2]', '[true, 2]'),
+                         (', "tags": {}', ''), ('"2": "b", "1": "a"', '"1": "a", "2": "b"'),
                          ('"ref": 1', '"ref": true'), ('"name":', '"name":"x","name":')]:
             with self.subTest(bad=bad):
                 path.write_text(text.replace(src, bad, 1), encoding="utf8")
                 with self.assertRaises(ValueError):
                     check_rows(path, rows)
 
+    def test_jsonl_line_endings(self):
+        path = self.root / "routes.jsonl"
+        first, second = self.routes[0], dict(self.routes[0], id=2)
+        a, b = (json.dumps(row).encode("utf-8") for row in (first, second))
+        for sep in (b"\n", b"\r\n"):
+            with self.subTest(sep=sep):
+                path.write_bytes(a + sep + b + sep)
+                self.assertEqual(list(records(path)), [first, second])
+        path.write_bytes(a + b"\r\n" + b)
+        self.assertEqual(list(records(path)), [first, second])
+        for data in (a + b"\r" + b + b"\n", a + b"\r"):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                path.write_bytes(data)
+                list(records(path))
+
+    def test_tag_order(self):
+        # Ordinary object fields need not be in the same order; tag pairs do.
+        self.routes = [dict(reversed(list(self.routes[0].items())))]
+        self.check(True)
+        for obj in (self.routes[0], self.points["features"][0]["properties"],
+                    self.roads["features"][0]["properties"]):
+            tags = obj["tags"]
+            with self.subTest(tags=tags):
+                obj["tags"] = dict(reversed(list(tags.items())))
+                self.check(False)
+                obj["tags"] = tags
+
     def test_geojson_numbers_and_keys(self):
         with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
             decoder.decode(r'{"features":[{"type":null,"t\u0079pe":"Feature"}]}')
-        for text in ('[true,0]', '[NaN,0]', '[1.00000000000000001,0]'):
+        self.assertEqual(position(decoder.decode('[-180,9e1]'), 'point'), (-180000000000, 90000000000))
+        for text in ('[true,0]', '[0,false]', '["0",0]', '[NaN,0]', '[1.00000000000000001,0]',
+                     '[180.000000001,0]', '[0,-90.000000001]'):
             with self.assertRaises(ValueError):
                 position(decoder.decode(text), "point")
 
@@ -119,6 +149,24 @@ class ExtractChecks(unittest.TestCase):
         for ref in (True, 2, 1.0):
             with self.subTest(ref=ref):
                 self.routes[0]["members"][0]["ref"] = ref
+                self.check(False)
+
+    def test_route_member_schema(self):
+        member = self.routes[0]["members"][0]
+        for key, value in (("role", False), ("type", "road")):
+            with self.subTest(key=key):
+                original = member[key]
+                member[key] = value
+                self.check(False)
+                member[key] = original
+
+    def test_route_member_baseline_types(self):
+        # A true or 1.0 baseline ref compares equal to the integer 1 in Python.
+        self.routes = json.loads(json.dumps(self.routes))
+        member = self.rows[-1]["members"][0]
+        for ref in (True, 1.0):
+            with self.subTest(ref=ref):
+                member["ref"] = ref
                 self.check(False)
 
     def test_clipped(self):

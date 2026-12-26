@@ -200,6 +200,62 @@ test "exact corner touch selects a way in either direction without emitting a li
 }
 
 ///|
+test "fractional decimal corners distinguish contact, a narrow gap and a crossing" {
+  let nodes = [
+    geometry_node(1L, 40000000000L, 128000000000L),
+    geometry_node(2L, 41000000000L, 128000000001L),
+    geometry_node(3L, -40000000000L, -128000000000L),
+    geometry_node(4L, -40000000001L, -129000000000L),
+  ]
+  let index = @moonosm.NodeIndex::from_entities(nodes)
+  fn check(
+    a : Int64,
+    b : Int64,
+    bounds : @moonosm.Bounds,
+    count : Int32,
+    lines : Int32,
+  ) -> Unit raise {
+    let query = @moonosm.Query::{
+      ..@moonosm.Query::all(),
+      bounds: Some(bounds),
+    }
+    for refs in [[a, b], [b, a]] {
+      let way = @moonosm.Way(id=5L, refs~, tags=[])
+      let selected = @moonosm.select_entities_with_geometry([way], query, index)
+      assert_eq(selected.length(), count)
+      let geometry = @moonosm.resolve_way_geometry(way, index).unwrap()
+      assert_eq(
+        @moonosm.clip_way_geometry(geometry, bounds).unwrap().length(),
+        lines,
+      )
+    }
+  }
+  let corner = @moonosm.Bounds::{
+    south: 40.5,
+    west: 128.0,
+    north: 41.0,
+    east: 128.0000000005,
+  }
+  check(1L, 2L, corner, 1, 0)
+  check(1L, 2L, { ..corner, east: 128.000000000499, }, 0, 0)
+  check(1L, 2L, { ..corner, east: 128.000000000501, }, 1, 1)
+  check(
+    1L,
+    2L,
+    { south: 40.0, west: 128.0000000005, north: 40.5, east: 129.0, },
+    1,
+    0,
+  )
+  check(
+    3L,
+    4L,
+    { south: -40.0000000005, west: -129.0, north: -40.0, east: -128.5, },
+    1,
+    0,
+  )
+}
+
+///|
 test "near vertical crossing keeps its midpoint and ten nanodegree visible span" {
   let bounds = @moonosm.Bounds::{
     west: 128.0,
